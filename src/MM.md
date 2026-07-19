@@ -739,3 +739,368 @@ Next, we'll configure environment variables and PostgreSQL, then build our first
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-3</b></summary>
+
+Excellent. This is where our project starts looking like something you'd find inside a real company.
+
+Up to now we've prepared the workspace.
+
+Now we're going to answer a question every ETL project has to solve:
+
+> "How does the application know which database to connect to?"
+
+Many beginners write something like this:
+
+```python
+connection = psycopg2.connect(
+    host="localhost",
+    database="healthcare_db",
+    user="postgres",
+    password="1234"
+)
+```
+
+This works...
+
+...until you push the code to GitHub.
+
+Now everyone knows your database password.
+
+Never do this.
+
+---
+
+# Sprint 3: Configuration Management
+
+## What is Configuration?
+
+Configuration is information your application needs that changes depending on where it runs.
+
+For example:
+
+On your laptop
+
+```text
+Database = localhost
+```
+
+On production
+
+```text
+Database = 10.1.3.52
+```
+
+Notice something.
+
+The code is identical.
+
+Only the configuration changes.
+
+That's why we separate configuration from application logic.
+
+---
+
+# Step 1
+
+Let's create our configuration files.
+
+Inside:
+
+```
+src/config/
+```
+
+create
+
+```
+settings.py
+```
+
+Our project now becomes
+
+```
+src/
+
+    config/
+
+        settings.py
+```
+
+---
+
+# Why "settings.py"?
+
+Because later it will become the single place responsible for loading:
+
+- Database URL
+
+- Log level
+
+- Data folders
+
+- API URLs
+
+- Batch size
+
+- Retry counts
+
+- Timeouts
+
+Instead of searching your project for
+
+```
+localhost
+```
+
+you'll simply open
+
+```
+settings.py
+```
+
+---
+
+# Step 2
+
+Create
+
+```
+.env
+```
+
+This file is NOT committed.
+
+Inside it:
+
+```text
+DATABASE_HOST=localhost
+DATABASE_PORT=5432
+DATABASE_NAME=healthcare_dw
+DATABASE_USER=postgres
+DATABASE_PASSWORD=your_password
+```
+
+Notice we separated every value.
+
+Later we'll assemble them into a connection string.
+
+---
+
+# Why not only store DATABASE_URL?
+
+Because beginners learn more from seeing every component individually.
+
+Eventually we'll generate
+
+```
+postgresql://postgres:password@localhost:5432/healthcare_dw
+```
+
+from these pieces.
+
+Understanding this makes debugging much easier.
+
+---
+
+# Step 3
+
+Update
+
+```
+.env.example
+```
+
+This file IS committed.
+
+```text
+DATABASE_HOST=localhost
+DATABASE_PORT=5432
+DATABASE_NAME=healthcare_dw
+DATABASE_USER=your_username
+DATABASE_PASSWORD=your_password
+```
+
+Never commit real secrets.
+
+Only placeholders.
+
+This tells another developer
+
+> "Here's what environment variables you need."
+
+---
+
+# Step 4
+
+Now let's write our first production Python module.
+
+`src/config/settings.py`
+
+```python
+from dataclasses import dataclass
+from dotenv import load_dotenv
+import os
+
+load_dotenv()
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_host: str
+    database_port: int
+    database_name: str
+    database_user: str
+    database_password: str
+
+
+settings = Settings(
+    database_host=os.getenv("DATABASE_HOST", "localhost"),
+    database_port=int(os.getenv("DATABASE_PORT", 5432)),
+    database_name=os.getenv("DATABASE_NAME", "healthcare_dw"),
+    database_user=os.getenv("DATABASE_USER", "postgres"),
+    database_password=os.getenv("DATABASE_PASSWORD", ""),
+)
+```
+
+---
+
+## Why a `dataclass`?
+
+You might wonder why we didn't do this:
+
+```python
+DATABASE_HOST = ...
+DATABASE_PORT = ...
+```
+
+We could.
+
+But a dataclass gives us a structured configuration object.
+
+Later we can write:
+
+```python
+settings.database_name
+```
+
+instead of
+
+```python
+os.getenv(...)
+```
+
+everywhere.
+
+One source of truth.
+
+---
+
+## Why `frozen=True`?
+
+This makes the object immutable.
+
+Once loaded:
+
+```python
+settings.database_host
+```
+
+cannot accidentally become
+
+```python
+settings.database_host = "google.com"
+```
+
+Configuration should not change while the application is running.
+
+---
+
+# Step 5
+
+Let's verify everything works.
+
+Update `main.py` temporarily:
+
+```python
+from src.config.settings import settings
+
+
+def main():
+    print(settings)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Run
+
+```bash
+python main.py
+```
+
+You should see something like
+
+```
+Settings(
+    database_host='localhost',
+    database_port=5432,
+    database_name='healthcare_dw',
+    database_user='postgres',
+    database_password='********'
+)
+```
+
+(Your password will display as plain text unless you customize the representation. We'll improve that later.)
+
+---
+
+# Why are we testing so early?
+
+Because every layer should be verified before building on top of it.
+
+Imagine spending two days building an ETL pipeline only to discover your environment variables never loaded correctly.
+
+Professional teams validate each layer as they go.
+
+---
+
+# Git Commit
+
+```bash
+git add .
+
+git commit -m "feat: add environment-based application configuration"
+```
+
+Notice we switched from `chore` to `feat`.
+
+Why?
+
+Because this commit introduces actual application functionality. The application now knows how to load its configuration, which is a user-facing capability of the system, even though it's foundational.
+
+---
+
+# Interview Discussion
+
+Here's a question I often ask junior engineers:
+
+> "Why don't you call `os.getenv()` everywhere you need a configuration value?"
+
+A strong answer would be:
+
+> "I centralize configuration in a dedicated settings module so the application has a single source of truth. It avoids duplicated environment lookups, improves readability, makes testing easier by allowing the settings object to be mocked or replaced, and keeps configuration separate from business logic."
+
+That answer shows you understand software design, not only Python syntax.
+
+---
+
+### Before we continue
+
+The next sprint is where the ETL project truly begins. We'll install PostgreSQL, create our data warehouse schema, learn why ETL projects use staging tables, and build a reusable database connection layer with SQLAlchemy. That database layer will support every extraction, transformation, and loading step that follows. This is also where you'll start learning concepts such as transactions, connection pooling, sessions, and why data engineers rarely write raw database connection code throughout their projects.
+
+</details>
+
+<br/><hr/><br/>
