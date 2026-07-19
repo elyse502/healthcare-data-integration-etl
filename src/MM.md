@@ -473,3 +473,269 @@ We're officially building this as a production-grade data engineering project. T
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-2</b></summary>
+
+Perfect. Before writing any ETL logic, we need to establish our development environment. This is another area where interviewers often separate people who have built projects from those who only followed tutorials.
+
+# Sprint 2: Python Environment & Dependency Management
+
+## Step 1: Create a Virtual Environment
+
+Inside the project root:
+
+```bash
+python -m venv .venv
+```
+
+Activate it:
+
+### Windows PowerShell
+
+```bash
+.venv\Scripts\Activate.ps1
+```
+
+### Git Bash
+
+```bash
+source .venv/Scripts/activate
+```
+
+### Linux/macOS
+
+```bash
+source .venv/bin/activate
+```
+
+You should now see:
+
+```bash
+(.venv)
+```
+
+at the beginning of your terminal prompt.
+
+---
+
+## Why use a virtual environment?
+
+Imagine:
+
+Project A:
+
+```text
+pandas==2.1
+```
+
+Project B:
+
+```text
+pandas==3.0
+```
+
+Without virtual environments, dependencies from one project can break another.
+
+A virtual environment gives each project its own isolated dependencies.
+
+Interview question:
+
+> Why use virtual environments?
+
+Answer:
+
+> Virtual environments isolate project dependencies, prevent version conflicts, improve reproducibility, and ensure every developer runs the project with the same package versions.
+
+---
+
+# Step 2: Create `.gitignore`
+
+Add:
+
+```gitignore
+# Virtual environments
+.venv/
+
+# Environment variables
+.env
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Logs
+logs/
+
+# IDE files
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Test coverage
+.coverage
+htmlcov/
+
+# Pytest cache
+.pytest_cache/
+
+# Build artifacts
+dist/
+build/
+*.egg-info/
+
+# Jupyter
+.ipynb_checkpoints/
+```
+
+---
+
+## Why don't we commit `.venv`?
+
+Because:
+
+- It is huge.
+- It differs across operating systems.
+- Dependencies belong in `requirements.txt`.
+- Every developer should generate it locally.
+
+---
+
+# Step 3: Install Our Initial Dependencies
+
+```bash
+pip install pandas
+pip install sqlalchemy
+pip install psycopg2-binary
+pip install python-dotenv
+pip install openpyxl
+```
+
+Instead of installing one by one, you can also do:
+
+```bash
+pip install pandas sqlalchemy psycopg2-binary python-dotenv openpyxl
+```
+
+---
+
+## Why each dependency?
+
+### pandas
+
+For reading and transforming datasets.
+
+```python
+pd.read_csv()
+pd.read_excel()
+pd.read_json()
+```
+
+---
+
+### sqlalchemy
+
+Database ORM and connection management.
+
+We'll use it to interact with PostgreSQL cleanly.
+
+---
+
+### psycopg2-binary
+
+PostgreSQL driver.
+
+SQLAlchemy uses it underneath to communicate with PostgreSQL.
+
+---
+
+### python-dotenv
+
+Loads environment variables from `.env`.
+
+Never hardcode:
+
+```python
+password = "admin123"
+```
+
+We'll instead use:
+
+```python
+DATABASE_URL=...
+```
+
+---
+
+### openpyxl
+
+Allows Pandas to read Excel files.
+
+Without it:
+
+```python
+pd.read_excel()
+```
+
+fails.
+
+---
+
+# Step 4: Freeze Dependencies
+
+After installation:
+
+```bash
+pip freeze > requirements.txt
+```
+
+This creates reproducible environments.
+
+Another developer only needs:
+
+```bash
+pip install -r requirements.txt
+```
+
+---
+
+# Current Project State
+
+```text
+healthcare-data-integration-etl/
+│
+├── data/
+├── docs/
+├── logs/
+├── src/
+├── tests/
+├── .env.example
+├── .gitignore
+├── requirements.txt
+├── README.md
+└── main.py
+```
+
+And now:
+
+```text
+✔ Virtual environment
+✔ Dependency management
+✔ PostgreSQL driver
+✔ Pandas
+✔ SQLAlchemy
+✔ dotenv
+✔ Excel support
+✔ Git ignore rules
+```
+
+This is already much closer to how a real Python data engineering project starts than most ETL tutorials.
+
+Next, we'll configure environment variables and PostgreSQL, then build our first production-grade database connection layer. That database layer will remain untouched while the entire ETL pipeline grows around it, which is exactly what good architecture aims for.
+
+</details>
+
+<br/><hr/><br/>
