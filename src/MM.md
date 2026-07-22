@@ -3416,3 +3416,396 @@ Initially, only the Extract and Profile stages will do real work. The others wil
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-10</b></summary>
+
+I think this is the perfect moment to pause and make one architectural improvement.
+
+Up to now, we've been building individual pieces:
+
+- Configuration
+- Database
+- Profiling
+- Extractors
+
+Those are all important.
+
+But if I joined a company and saw this repository, my next question would be:
+
+> "Who coordinates all these components?"
+
+Right now, nothing does.
+
+In production ETL systems, there is always an orchestrator.
+
+Examples:
+
+- Apache Airflow
+- Prefect
+- Dagster
+- Luigi
+
+These tools schedule pipelines, but they don't contain your business logic.
+
+Your application still needs its own pipeline coordinator.
+
+That's what we'll build now.
+
+---
+
+# Sprint 10: Building the ETL Pipeline Orchestrator
+
+## What is an Orchestrator?
+
+Imagine a hospital sends a file.
+
+Should `main.py` do this?
+
+```python
+extract()
+
+profile()
+
+transform()
+
+validate()
+
+load()
+```
+
+It works...
+
+But after a few months:
+
+```python
+extract()
+
+profile()
+
+transform()
+
+validate()
+
+load()
+
+send_email()
+
+archive_files()
+
+cleanup()
+
+generate_reports()
+
+...
+```
+
+Now `main.py` becomes hundreds of lines long.
+
+Instead, we create a dedicated object responsible for running the ETL process.
+
+---
+
+# New Project Structure
+
+```text
+src/
+
+    pipeline/
+
+        __init__.py
+
+        etl_pipeline.py
+```
+
+Notice something.
+
+We didn't create:
+
+```text
+pipeline.py
+```
+
+We created a package.
+
+Why?
+
+Because later this package will contain:
+
+```text
+pipeline/
+
+    etl_pipeline.py
+
+    scheduler.py
+
+    metrics.py
+
+    context.py
+```
+
+Thinking ahead saves refactoring later.
+
+---
+
+# What is a Pipeline?
+
+A pipeline is simply an ordered sequence of steps.
+
+Ours looks like this:
+
+```text
+Extract
+    ↓
+Profile
+    ↓
+Transform
+    ↓
+Validate
+    ↓
+Load
+```
+
+Each stage has exactly one responsibility.
+
+---
+
+# Designing Before Coding
+
+Before writing code, let's define the public API.
+
+I want someone to use our project like this:
+
+```python
+pipeline = ETLPipeline()
+
+pipeline.run(source)
+```
+
+That's it.
+
+Notice they don't care:
+
+- Which extractor is used
+- Which database is used
+- How profiling works
+- How loading works
+
+Good APIs hide complexity.
+
+---
+
+# First Version
+
+`src/pipeline/etl_pipeline.py`
+
+```python
+from pathlib import Path
+
+from src.extract.factory import ExtractorFactory
+from src.profiling.profiler import DataProfiler
+
+
+class ETLPipeline:
+    """Coordinates the ETL workflow."""
+
+    def __init__(self):
+        self.profiler = DataProfiler()
+
+    def run(self, source: Path):
+        extractor = ExtractorFactory.create(source)
+
+        dataframe = extractor.extract(source)
+
+        profile = self.profiler.profile(dataframe)
+
+        print(profile)
+
+        return dataframe
+```
+
+Very small.
+
+Very clean.
+
+---
+
+# Why isn't Transform here yet?
+
+Because we haven't built it.
+
+Good software grows incrementally.
+
+Instead of pretending Transform exists, we'll integrate it when it's ready.
+
+Professional teams do this all the time.
+
+---
+
+# Updating `main.py`
+
+Notice how simple it becomes.
+
+```python
+from pathlib import Path
+
+from src.pipeline.etl_pipeline import ETLPipeline
+
+
+def main():
+    pipeline = ETLPipeline()
+
+    pipeline.run(
+        Path("data/raw/hospital_a/patients.csv")
+    )
+
+
+if __name__ == "__main__":
+    main()
+```
+
+That's beautiful.
+
+`main.py` now has one responsibility:
+
+Start the application.
+
+Nothing more.
+
+---
+
+# What Happens Internally?
+
+When you execute:
+
+```python
+pipeline.run(...)
+```
+
+This happens.
+
+```text
+main.py
+
+      │
+
+      ▼
+
+ETLPipeline
+
+      │
+
+      ▼
+
+ExtractorFactory
+
+      │
+
+      ▼
+
+CSVExtractor
+
+      │
+
+      ▼
+
+Pandas DataFrame
+
+      │
+
+      ▼
+
+DataProfiler
+
+      │
+
+      ▼
+
+DatasetProfile
+```
+
+Every component has one responsibility.
+
+---
+
+# Why is this architecture good?
+
+Imagine tomorrow we add:
+
+```
+APIExtractor
+```
+
+Do we modify the pipeline?
+
+No.
+
+The pipeline doesn't care.
+
+The factory handles it.
+
+Suppose we later replace:
+
+```
+DataProfiler
+```
+
+with a more advanced one.
+
+Do we rewrite `main.py`?
+
+No.
+
+The pipeline coordinates everything.
+
+This is called loose coupling.
+
+Interviewers love hearing those words because loosely coupled systems are easier to maintain and test.
+
+---
+
+# Interview Discussion
+
+Here's a question I might ask:
+
+> "Why create an `ETLPipeline` class instead of putting all the logic in `main.py`?"
+
+A strong answer:
+
+> "The `ETLPipeline` class centralizes workflow orchestration while keeping business logic separate from the application's entry point. `main.py` is only responsible for starting the program, while the pipeline coordinates each ETL stage. This improves maintainability, testability, and makes it easier to extend the workflow without turning the entry point into a large procedural script."
+
+---
+
+# 🚨 Before We Go Further
+
+This is where I want to make the biggest improvement to the project.
+
+Up to now we've been building pieces like many tutorials do.
+
+From the next sprint onward, I'd like us to switch to a **professional, feature-driven workflow**.
+
+Instead of saying:
+
+> "Today we'll build the Transform layer."
+
+We'll work from a real business requirement.
+
+For example:
+
+> "Hospital A uses `F` and `M`, Hospital B uses `Female` and `Male`, and Hospital C uses lowercase values. The analytics team requires a standardized `gender` field."
+
+From that single requirement, we'll:
+
+1. Analyze the problem.
+2. Write transformation rules.
+3. Implement the code.
+4. Add unit tests.
+5. Run the pipeline.
+6. Verify the warehouse.
+7. Commit the change.
+
+That's exactly how data engineering teams work. They don't build abstract "transform modules." They implement business requirements one at a time. It will also make the project much easier to understand, and every commit will tell the story of how the pipeline evolved to solve real integration problems. I believe that's the approach that will teach you the most and give you the strongest interview stories.
+
+</details>
+
+<br/><hr/><br/>

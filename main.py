@@ -1,21 +1,14 @@
-from src.database.init_db import create_database
-
 from pathlib import Path
 
-from src.extract.factory import ExtractorFactory
+from src.pipeline.etl_pipeline import ETLPipeline
 
-
-source = Path("data/raw/hospital_a/patients.csv")
-
-extractor = ExtractorFactory.create(source)
-
-df = extractor.extract(source)
-
-print(df.head())
 
 def main():
-    create_database()
-    print("Database schema created successfully.")
+    pipeline = ETLPipeline()
+
+    pipeline.run(
+        Path("data/raw/hospital_a/patients.csv")
+    )
 
 
 if __name__ == "__main__":
