@@ -2308,3 +2308,426 @@ So after the next sprint, I'd like us to create realistic sample datasets from t
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-7</b></summary>
+
+I'm glad you brought us to this point because this is where I would intentionally change our approach.
+
+This is something I would do on a real engineering team, and it's an important lesson.
+
+## We've reached our first architecture review.
+
+Up to now we've built:
+
+```
+Repository
+✔
+Project structure
+✔
+Configuration
+✔
+Database connection
+✔
+ORM foundation
+✔
+Schema initialization
+✔
+```
+
+Everything looks good.
+
+But...
+
+I **would not continue creating ORM models yet.**
+
+Why?
+
+Because we don't yet know our source data.
+
+And in ETL,
+
+> The source data drives the warehouse design.
+
+Not the other way around.
+
+---
+
+# This is how real ETL projects usually begin
+
+Suppose the Ministry of Health comes to us.
+
+They don't say
+
+> "Build a patients table."
+
+Instead they say
+
+> "Here are exports from our systems."
+
+Hospital A sends
+
+```
+patients.csv
+```
+
+Hospital B sends
+
+```
+patients.xlsx
+```
+
+Hospital C sends
+
+```
+patients.json
+```
+
+Our very first engineering task is not coding.
+
+It's understanding the data.
+
+Senior data engineers call this
+
+> Source System Analysis
+
+or
+
+> Data Profiling
+
+This is one of the most important ETL skills.
+
+---
+
+# Our roadmap changes slightly
+
+Instead of
+
+```
+Database
+↓
+
+Extract
+↓
+
+Transform
+```
+
+We'll do
+
+```
+Understand source systems
+↓
+
+Profile data
+
+↓
+
+Design warehouse
+
+↓
+
+Extract
+
+↓
+
+Transform
+
+↓
+
+Validate
+
+↓
+
+Load
+```
+
+This is much closer to how professional ETL teams work.
+
+---
+
+# Sprint 7: Data Profiling
+
+This sprint has zero business logic.
+
+Our job is simply to understand our inputs.
+
+We'll create three realistic datasets.
+
+---
+
+## Hospital A (CSV)
+
+```
+patients.csv
+```
+
+| Patient ID | Name        | Gender | DOB        | Phone      | District |
+| ---------- | ----------- | ------ | ---------- | ---------- | -------- |
+| P001       | Alice Smith | F      | 1999-01-15 | 0788123456 | Gasabo   |
+| P002       | John Doe    | M      | 2001-03-11 | 0788456789 | Kicukiro |
+
+---
+
+## Hospital B (Excel)
+
+```
+patients.xlsx
+```
+
+| ID   | Full Name   | Sex    | Birth Date | Telephone     | District Name |
+| ---- | ----------- | ------ | ---------- | ------------- | ------------- |
+| P001 | Alice Smith | Female | 15/01/1999 | +250788123456 | Gasabo        |
+| P003 | David Paul  | Male   | 2000-12-01 | 250788999111  | Nyarugenge    |
+
+Notice the differences.
+
+- ID instead of Patient ID
+- Full Name instead of Name
+- Sex instead of Gender
+- Different date format
+- Different phone format
+
+This is exactly what ETL engineers deal with.
+
+---
+
+## Hospital C (JSON)
+
+```json
+[
+  {
+    "patient_id": "P004",
+    "patient_name": "Jane Doe",
+    "gender": "female",
+    "dob": "1998-05-18",
+    "phone": "0788000000",
+    "district": "Gasabo"
+  }
+]
+```
+
+Different again.
+
+---
+
+# Why intentionally make them inconsistent?
+
+Because if every source looked like this
+
+```
+Patient ID
+Name
+Gender
+DOB
+```
+
+there would be almost no transformation work.
+
+Real-world ETL exists because every source system has different conventions.
+
+---
+
+# Our project structure now becomes
+
+```
+healthcare-data-integration-etl/
+
+data/
+
+    raw/
+
+        hospital_a/
+
+            patients.csv
+
+        hospital_b/
+
+            patients.xlsx
+
+        hospital_c/
+
+            patients.json
+```
+
+Already this feels like a production project.
+
+---
+
+# What will we build next?
+
+Not the Extract layer.
+
+First we'll build a **Profiler**.
+
+Most tutorials skip this.
+
+Real companies don't.
+
+The profiler will answer questions like:
+
+```
+How many rows?
+
+Missing values?
+
+Duplicate IDs?
+
+Unique genders?
+
+Date formats?
+
+Invalid phone numbers?
+
+Null percentages?
+```
+
+Imagine loading one million records.
+
+Would you rather discover bad data:
+
+After loading?
+
+Or before?
+
+Exactly.
+
+Profiling is the first line of defense.
+
+---
+
+# The Profiler Module
+
+We'll create
+
+```
+src/
+
+    profiling/
+
+        profiler.py
+```
+
+Notice something.
+
+We didn't put this under
+
+```
+utils/
+```
+
+because profiling is a feature.
+
+Not a helper.
+
+This distinction matters in larger codebases.
+
+---
+
+# What will the profiler produce?
+
+Instead of printing:
+
+```
+Rows: 100
+```
+
+We'll generate a report like:
+
+```
+==================================================
+Healthcare Dataset Profile
+==================================================
+
+Source:
+Hospital A
+
+Rows:
+2
+
+Columns:
+6
+
+Missing Values:
+0
+
+Duplicate Patient IDs:
+1
+
+Gender Values:
+F
+M
+
+Date Format:
+YYYY-MM-DD
+
+Phone Formats:
+0788...
+```
+
+Later this becomes
+
+```
+profile_report.json
+```
+
+or
+
+```
+profile_report.csv
+```
+
+for auditing.
+
+---
+
+# First Data Engineering Principle
+
+Everything we build from this point follows one rule:
+
+> Never transform data you haven't profiled.
+
+This principle saves companies thousands of debugging hours.
+
+---
+
+# Overview
+
+This sprint consists of:
+
+- Creating realistic datasets
+- Creating the `profiling` package
+- Adding placeholder `profiler.py`
+
+---
+
+## Before we write the profiler
+
+I want to make one improvement to the entire project.
+
+The datasets we've discussed are intentionally tiny so they're easy to read, but they won't teach you much about ETL.
+
+Instead, we'll generate realistic datasets with around:
+
+- 1,000 patients from Hospital A
+- 1,000 patients from Hospital B
+- 1,000 patients from Hospital C
+
+We'll deliberately introduce:
+
+- Missing values
+- Duplicate patient IDs
+- Invalid dates
+- Different gender representations
+- Different phone number formats
+- Inconsistent district names
+- Extra whitespace
+- Mixed letter casing
+
+This gives us about 3,000 records to process, which is large enough to make profiling, cleaning, validation, and loading meaningful while still being easy to run on your laptop.
+
+From that point onward, every transformation and validation rule we write will solve a real problem visible in the data, exactly like an ETL engineer would experience on the job. I think this will make the project much more impressive on your resume and much more valuable for interviews.
+
+</details>
+
+<br/><hr/><br/>

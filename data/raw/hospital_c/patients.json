@@ -1,0 +1,10 @@
+[
+  {
+    "patient_id": "P004",
+    "patient_name": "Jane Doe",
+    "gender": "female",
+    "dob": "1998-05-18",
+    "phone": "0788000000",
+    "district": "Gasabo"
+  }
+]
