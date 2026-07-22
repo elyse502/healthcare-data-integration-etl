@@ -1,13 +1,9 @@
-from sqlalchemy import text
-
-from src.database.connection import engine
+from src.database.init_db import create_database
 
 
 def main():
-    with engine.connect() as connection:
-        result = connection.execute(text("SELECT version();"))
-
-        print(result.scalar())
+    create_database()
+    print("Database schema created successfully.")
 
 
 if __name__ == "__main__":

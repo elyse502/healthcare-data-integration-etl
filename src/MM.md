@@ -1863,3 +1863,448 @@ This is where the project starts to resemble a real healthcare data warehouse. W
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-6</b></summary>
+
+Awesome. We've reached the point where we're no longer building infrastructure. We're now designing the data model.
+
+This is one of the most important parts of the project because **bad database design is expensive to fix later**.
+
+A senior data engineer spends far more time thinking about the schema than writing code.
+
+---
+
+# Sprint 6: Designing the Data Warehouse Schema
+
+Let's pause coding for a minute and think like engineers.
+
+## The question
+
+If the Ministry of Health asks:
+
+> "How many patients visited Hospital A last month?"
+
+Where does that information come from?
+
+It comes from data that was extracted from many systems, standardized, validated, and stored in a warehouse.
+
+Our warehouse is going to be the **single source of truth**.
+
+---
+
+# OLTP vs OLAP
+
+Before creating tables, you need one concept every ETL engineer should know.
+
+There are two kinds of databases.
+
+## OLTP (Operational Database)
+
+This is where day-to-day work happens.
+
+Example:
+
+A receptionist registers a patient.
+
+A doctor updates a diagnosis.
+
+A nurse records a vaccination.
+
+Characteristics:
+
+- Many inserts
+- Many updates
+- Small transactions
+- Fast writes
+- Supports daily operations
+
+Example:
+
+```text
+Hospital Management System
+```
+
+---
+
+## OLAP (Data Warehouse)
+
+This is where analysts work.
+
+Nobody edits patient records here.
+
+Instead they ask questions like:
+
+- How many malaria cases this year?
+- Which district has the highest vaccination rate?
+- Average patient age?
+- Monthly admissions?
+
+Characteristics:
+
+- Mostly reads
+- Large analytical queries
+- Historical data
+- Optimized for reporting
+
+Our project is building an **OLAP warehouse**, not a hospital management system.
+
+This distinction comes up often in ETL interviews.
+
+---
+
+# Designing the Flow
+
+Remember our architecture.
+
+```text
+CSV
+Excel
+JSON
+      │
+      ▼
+Staging Tables
+      │
+      ▼
+Transformation
+      │
+      ▼
+Validation
+      │
+      ▼
+Warehouse Tables
+```
+
+We'll now design those tables.
+
+---
+
+# Table 1: staging_patients
+
+Purpose:
+
+Receive raw data exactly as it arrives.
+
+Example:
+
+| source_system | patient_id | full_name   | gender | dob        |
+| ------------- | ---------- | ----------- | ------ | ---------- |
+| Hospital A    | P001       | Alice       | F      | 1999-01-15 |
+| Hospital B    | P001       | Alice Smith | Female | 15/01/1999 |
+
+Notice something.
+
+We don't clean anything here.
+
+Why?
+
+Because staging is our audit trail.
+
+If tomorrow someone asks:
+
+> "Why was this patient rejected?"
+
+We inspect staging.
+
+---
+
+Suggested columns
+
+```text
+id
+source_system
+patient_id
+full_name
+gender
+date_of_birth
+phone_number
+district
+loaded_at
+```
+
+---
+
+# Table 2: patients
+
+This is our warehouse.
+
+Everything here is standardized.
+
+Example
+
+| patient_id | full_name   | gender | date_of_birth |
+| ---------- | ----------- | ------ | ------------- |
+| P001       | Alice Smith | Female | 1999-01-15    |
+
+No duplicates.
+
+No invalid dates.
+
+No inconsistent gender values.
+
+Everything is clean.
+
+---
+
+Suggested columns
+
+```text
+id
+patient_id
+full_name
+gender
+date_of_birth
+phone_number
+district
+created_at
+updated_at
+```
+
+Notice we keep timestamps.
+
+Interview question:
+
+> Why include created_at and updated_at?
+
+Answer:
+
+Because they provide auditability, support incremental processing, simplify debugging, and help identify when records were inserted or modified.
+
+---
+
+# Table 3: etl_job_runs
+
+This is one of my favorite tables.
+
+Imagine Airflow runs the pipeline every night.
+
+How do we know yesterday succeeded?
+
+This table.
+
+Example
+
+| id  | started_at | finished_at | status  | records_loaded |
+| --- | ---------- | ----------- | ------- | -------------- |
+| 17  | 00:00      | 00:01       | SUCCESS | 45,230         |
+
+Now we have monitoring.
+
+---
+
+Suggested columns
+
+```text
+id
+job_name
+started_at
+finished_at
+status
+records_processed
+records_loaded
+records_failed
+error_message
+```
+
+---
+
+# Table 4: data_quality_reports
+
+Instead of only logging validation issues, we'll store them.
+
+Example
+
+| rule               | failed |
+| ------------------ | ------ |
+| Missing IDs        | 5      |
+| Invalid DOB        | 9      |
+| Duplicate Patients | 3      |
+
+Analysts love this.
+
+Managers love this.
+
+Engineers love this.
+
+---
+
+Suggested columns
+
+```text
+id
+rule_name
+failed_records
+report_date
+notes
+```
+
+---
+
+# Final Database Design
+
+```text
+healthcare_dw
+│
+├── staging_patients
+│
+├── patients
+│
+├── etl_job_runs
+│
+└── data_quality_reports
+```
+
+Simple.
+
+Clean.
+
+Realistic.
+
+Easy to extend.
+
+---
+
+# Why not 20 tables?
+
+Because we're building a portfolio project.
+
+A good portfolio project shows engineering quality, not unnecessary complexity.
+
+Later we can add:
+
+- hospitals
+- visits
+- laboratory_results
+- vaccinations
+- diagnoses
+
+The architecture won't change.
+
+That's good design.
+
+---
+
+# Creating the SQLAlchemy Models
+
+Create the base class first.
+
+`src/database/models.py`
+
+```python
+from sqlalchemy.orm import DeclarativeBase
+
+
+class Base(DeclarativeBase):
+    """Base class for all ORM models."""
+```
+
+Why?
+
+Every table inherits from `Base`.
+
+Instead of repeating configuration.
+
+---
+
+Later we'll create:
+
+```python
+class StagingPatient(Base):
+```
+
+```python
+class Patient(Base):
+```
+
+```python
+class ETLJobRun(Base):
+```
+
+```python
+class DataQualityReport(Base):
+```
+
+Each one becomes one table.
+
+---
+
+# Creating the Database
+
+Now create `init_db.py`
+
+```python
+from src.database.connection import engine
+from src.database.models import Base
+
+
+def create_database():
+    """Create all database tables."""
+    Base.metadata.create_all(bind=engine)
+```
+
+This is one of SQLAlchemy's nicest features.
+
+Instead of manually writing:
+
+```sql
+CREATE TABLE ...
+```
+
+SQLAlchemy generates the SQL for us.
+
+---
+
+Update `main.py`
+
+```python
+from src.database.init_db import create_database
+
+
+def main():
+    create_database()
+    print("Database schema created successfully.")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Run:
+
+```bash
+python main.py
+```
+
+At this stage, nothing happens because we haven't defined any tables yet.
+
+That's expected.
+
+We only created the foundation.
+
+---
+
+# Interview Corner
+
+Here's a question I've asked candidates:
+
+> Why use a staging table instead of loading directly into the warehouse?
+
+A strong answer:
+
+> "The staging table preserves the raw source data exactly as received. It allows validation, auditing, troubleshooting, and replaying failed ETL jobs without requesting the source systems to resend data. Only validated and transformed records are promoted into the warehouse, ensuring analytical tables remain clean and reliable."
+
+That answer immediately tells an interviewer you understand real-world ETL systems.
+
+---
+
+## One adjustment to our roadmap
+
+Up to now, we've been building from the database outward. If we continue that way, we'll end up writing ORM models before we even know what the incoming data looks like.
+
+In practice, data engineers often start by examining the source data first.
+
+So after the next sprint, I'd like us to create realistic sample datasets from three hospitals (`patients.csv`, `patients.xlsx`, and `patients.json`) with intentionally inconsistent formats. We'll use those files to drive our schema and transformation rules. This mirrors how ETL projects are built in industry and will make every later decision feel much more natural.
+
+</details>
+
+<br/><hr/><br/>
