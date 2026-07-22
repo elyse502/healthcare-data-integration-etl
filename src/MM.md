@@ -2731,3 +2731,324 @@ From that point onward, every transformation and validation rule we write will s
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-8</b></summary>
+
+I like where we are now because we've reached the point where we'll stop "building folders" and start behaving like data engineers.
+
+This sprint is the first one where you'll write code that actually provides business value.
+
+---
+
+# Sprint 8: Data Profiling
+
+## What is Data Profiling?
+
+Imagine this conversation.
+
+Manager:
+
+> "Here are three datasets. Please build an ETL pipeline."
+
+Junior Engineer:
+
+> "Okay, I'll start cleaning the data."
+
+Senior Engineer:
+
+> "Wait. What does the data look like?"
+
+This is data profiling.
+
+You inspect the data before touching it.
+
+---
+
+## Why is profiling important?
+
+Suppose Hospital A sends:
+
+| Patient ID | Gender |
+| ---------- | ------ |
+| P001       | F      |
+| P002       | M      |
+
+Hospital B sends:
+
+| ID   | Sex    |
+| ---- | ------ |
+| P003 | Female |
+| P004 | Male   |
+
+Hospital C sends:
+
+| patient_id | gender |
+| ---------- | ------ |
+| P005       | female |
+| P006       | FEMALE |
+
+If you immediately transform the data, you might miss cases like `"FEMALE"` or `"female "`.
+
+Profiling tells you exactly what exists so your transformation rules are based on facts rather than assumptions.
+
+---
+
+# Goal of this Sprint
+
+We'll build a reusable profiling module that answers questions like:
+
+- How many rows are in the dataset?
+- How many columns?
+- What are the column names?
+- What data types does Pandas infer?
+- How many missing values exist?
+- How many duplicate rows exist?
+- What are the unique values for categorical columns?
+- What percentage of each column is missing?
+
+This is the type of report a data engineer reviews before writing transformation logic.
+
+---
+
+# Project Structure Update
+
+```text
+src/
+│
+├── config/
+├── database/
+├── extract/
+├── transform/
+├── validate/
+├── load/
+├── profiling/
+│   ├── __init__.py
+│   └── profiler.py
+│
+└── utils/
+```
+
+Create the package:
+
+```bash
+mkdir src/profiling
+touch src/profiling/__init__.py
+touch src/profiling/profiler.py
+```
+
+---
+
+# Designing Before Coding
+
+A beginner might write:
+
+```python
+def profile_csv():
+```
+
+But then what happens when we want to profile Excel?
+
+Or JSON?
+
+We'd end up with:
+
+```python
+profile_csv()
+
+profile_excel()
+
+profile_json()
+```
+
+That's repetitive.
+
+Instead, let's ask:
+
+> What do all three formats have in common?
+
+Answer:
+
+Once they're loaded with Pandas, they're all `DataFrame` objects.
+
+So our profiler shouldn't care whether the data came from CSV, Excel, JSON, or an API.
+
+It should accept a `DataFrame`.
+
+This is called programming to an abstraction.
+
+---
+
+# First Version of the Profiler
+
+`src/profiling/profiler.py`
+
+```python
+from dataclasses import dataclass
+
+import pandas as pd
+
+
+@dataclass(frozen=True)
+class DatasetProfile:
+    rows: int
+    columns: int
+    column_names: list[str]
+    data_types: dict[str, str]
+    missing_values: dict[str, int]
+    duplicate_rows: int
+
+
+class DataProfiler:
+    """Profiles pandas DataFrames."""
+
+    def profile(self, dataframe: pd.DataFrame) -> DatasetProfile:
+        return DatasetProfile(
+            rows=len(dataframe),
+            columns=len(dataframe.columns),
+            column_names=list(dataframe.columns),
+            data_types={
+                column: str(dtype)
+                for column, dtype in dataframe.dtypes.items()
+            },
+            missing_values=dataframe.isnull().sum().to_dict(),
+            duplicate_rows=int(dataframe.duplicated().sum()),
+        )
+```
+
+---
+
+# Why a `DatasetProfile` dataclass?
+
+Imagine returning a dictionary:
+
+```python
+return {
+    "rows": ...
+}
+```
+
+This works.
+
+But a dataclass gives us:
+
+- Type safety
+- Autocompletion
+- Better readability
+- Easier testing
+- Easier extension later
+
+If tomorrow we add:
+
+```python
+memory_usage
+```
+
+or
+
+```python
+null_percentage
+```
+
+we only update the dataclass.
+
+---
+
+# Why a Class Instead of a Function?
+
+Today our profiler is small.
+
+Later we'll add:
+
+- Memory usage
+- Numeric summaries
+- Date detection
+- Invalid phone formats
+- Duplicate patient IDs
+- Outlier detection
+- Data quality scoring
+
+Putting everything inside one function would become messy.
+
+A class gives us room to grow.
+
+---
+
+# Testing the Profiler
+
+Let's temporarily use a tiny DataFrame.
+
+```python
+import pandas as pd
+
+from src.profiling.profiler import DataProfiler
+
+data = pd.DataFrame(
+    {
+        "patient_id": ["P001", "P002", "P002"],
+        "gender": ["F", "M", None],
+    }
+)
+
+profile = DataProfiler().profile(data)
+
+print(profile)
+```
+
+Expected output:
+
+```text
+DatasetProfile(
+    rows=3,
+    columns=2,
+    column_names=['patient_id', 'gender'],
+    data_types={
+        'patient_id': 'object',
+        'gender': 'object'
+    },
+    missing_values={
+        'patient_id': 0,
+        'gender': 1
+    },
+    duplicate_rows=0
+)
+```
+
+Notice something interesting.
+
+The duplicate patient ID isn't counted as a duplicate row because the entire row is different.
+
+This leads to an important lesson.
+
+There are different kinds of duplicates:
+
+- Duplicate rows
+- Duplicate business keys (such as `patient_id`)
+
+We'll handle business-key duplicates later in the validation layer.
+
+---
+
+# Interview Corner
+
+Here's a question I'd expect for an ETL role:
+
+> "Why profile data before writing transformation rules?"
+
+A strong answer is:
+
+> "Profiling gives an objective view of the incoming data. It reveals missing values, inconsistent formats, duplicates, unexpected categories, and inferred data types. Writing transformation rules without profiling often leads to incorrect assumptions and brittle pipelines. Profiling ensures that transformations are based on actual source data rather than expectations."
+
+---
+
+## Before the next sprint
+
+This is where the project starts becoming exciting.
+
+We'll stop creating sample DataFrames and build the first real ETL component: the **Extract layer**.
+
+We'll design it so adding a new data source later, such as XML, Parquet, or a REST API, requires only creating a new extractor rather than changing existing code. That's the kind of extensible design interviewers like to see because it demonstrates you understand the Open/Closed Principle and how production ETL systems evolve over time.
+
+</details>
+
+<br/><hr/><br/>
