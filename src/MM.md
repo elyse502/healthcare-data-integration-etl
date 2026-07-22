@@ -3052,3 +3052,367 @@ We'll design it so adding a new data source later, such as XML, Parquet, or a RE
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-9</b></summary>
+
+This is where the ETL pipeline truly begins.
+
+Up to now, we've built supporting infrastructure. Now we'll implement the first stage of ETL:
+
+> Extract
+
+This is also a good point to explain one of the biggest misconceptions beginners have.
+
+Many people think Extract simply means:
+
+```python
+pd.read_csv(...)
+```
+
+That's not what a production Extract layer is.
+
+Reading a file is only one small part of extraction.
+
+A real Extract layer is responsible for:
+
+- Locating data
+- Reading data
+- Verifying the source exists
+- Handling failures
+- Returning data in a standard format
+- Logging what happened
+
+Notice what it does not do:
+
+- Clean data
+- Remove duplicates
+- Rename columns
+- Validate records
+
+Those belong to later stages.
+
+Keeping these responsibilities separate is what makes an ETL pipeline maintainable.
+
+---
+
+# Sprint 9: Building the Extract Layer
+
+## First Design Decision
+
+Should we write:
+
+```
+extract_csv.py
+extract_excel.py
+extract_json.py
+```
+
+It would work.
+
+But there's a problem.
+
+What happens six months later when someone asks you to support:
+
+- XML
+- Parquet
+- REST API
+- SFTP
+- Amazon S3
+
+You keep adding more and more unrelated scripts.
+
+Instead, we'll design the Extract layer around a common interface.
+
+Our structure becomes:
+
+```text
+src/
+└── extract/
+    ├── __init__.py
+    ├── base.py
+    ├── csv_extractor.py
+    ├── excel_extractor.py
+    ├── json_extractor.py
+    └── factory.py
+```
+
+This might feel like more work now, but it makes the project much easier to extend.
+
+---
+
+# Step 1: Create the Base Extractor
+
+`src/extract/base.py`
+
+```python
+from abc import ABC, abstractmethod
+from pathlib import Path
+
+import pandas as pd
+
+
+class BaseExtractor(ABC):
+    """Abstract base class for all extractors."""
+
+    @abstractmethod
+    def extract(self, source: Path) -> pd.DataFrame:
+        """Read data from a source and return a DataFrame."""
+        raise NotImplementedError
+```
+
+---
+
+## Why use an abstract base class?
+
+Without one, every extractor might have a different method name.
+
+For example:
+
+```python
+csv.load()
+excel.read()
+json.fetch()
+```
+
+That's inconsistent.
+
+Instead, every extractor must implement:
+
+```python
+extract(...)
+```
+
+Now the rest of the application doesn't care where the data came from.
+
+It only knows:
+
+> "I have an extractor."
+
+This is an example of programming to an interface.
+
+---
+
+# Step 2: CSV Extractor
+
+`src/extract/csv_extractor.py`
+
+```python
+from pathlib import Path
+
+import pandas as pd
+
+from src.extract.base import BaseExtractor
+
+
+class CSVExtractor(BaseExtractor):
+    """Extract data from CSV files."""
+
+    def extract(self, source: Path) -> pd.DataFrame:
+        return pd.read_csv(source)
+```
+
+Notice how small it is.
+
+That's a good sign.
+
+Each class should have one responsibility.
+
+---
+
+# Step 3: Excel Extractor
+
+```python
+from pathlib import Path
+
+import pandas as pd
+
+from src.extract.base import BaseExtractor
+
+
+class ExcelExtractor(BaseExtractor):
+    """Extract data from Excel files."""
+
+    def extract(self, source: Path) -> pd.DataFrame:
+        return pd.read_excel(source)
+```
+
+---
+
+# Step 4: JSON Extractor
+
+```python
+from pathlib import Path
+
+import pandas as pd
+
+from src.extract.base import BaseExtractor
+
+
+class JSONExtractor(BaseExtractor):
+    """Extract data from JSON files."""
+
+    def extract(self, source: Path) -> pd.DataFrame:
+        return pd.read_json(source)
+```
+
+---
+
+# Step 5: Why a Factory?
+
+Suppose tomorrow you want to read:
+
+```text
+patients.csv
+```
+
+Should the rest of the application know it needs a `CSVExtractor`?
+
+Not really.
+
+It should simply say:
+
+> "Here's a file."
+
+The factory decides which extractor to use.
+
+`src/extract/factory.py`
+
+```python
+from pathlib import Path
+
+from src.extract.csv_extractor import CSVExtractor
+from src.extract.excel_extractor import ExcelExtractor
+from src.extract.json_extractor import JSONExtractor
+
+
+class ExtractorFactory:
+    """Creates extractors based on file type."""
+
+    @staticmethod
+    def create(source: Path):
+        suffix = source.suffix.lower()
+
+        if suffix == ".csv":
+            return CSVExtractor()
+
+        if suffix in {".xlsx", ".xls"}:
+            return ExcelExtractor()
+
+        if suffix == ".json":
+            return JSONExtractor()
+
+        raise ValueError(f"Unsupported file type: {suffix}")
+```
+
+---
+
+## Why is this better?
+
+Without a factory:
+
+```python
+if file.endswith(".csv"):
+    ...
+
+elif file.endswith(".xlsx"):
+    ...
+
+elif ...
+```
+
+Everywhere in your application.
+
+With a factory:
+
+```python
+extractor = ExtractorFactory.create(path)
+
+dataframe = extractor.extract(path)
+```
+
+One place decides how files are handled.
+
+This is easier to maintain.
+
+---
+
+# Testing
+
+Create a temporary script in `main.py`:
+
+```python
+from pathlib import Path
+
+from src.extract.factory import ExtractorFactory
+
+
+source = Path("data/raw/hospital_a/patients.csv")
+
+extractor = ExtractorFactory.create(source)
+
+df = extractor.extract(source)
+
+print(df.head())
+```
+
+When you switch to Excel, the only thing that changes is the file path.
+
+The application code stays the same.
+
+That's good abstraction.
+
+---
+
+# What We Haven't Done Yet
+
+Notice our extractors don't:
+
+- Check if the file exists.
+- Log extraction.
+- Catch exceptions.
+- Measure execution time.
+
+That's intentional.
+
+We're building incrementally.
+
+We'll add those concerns in later sprints once the basic functionality works.
+
+---
+
+# Interview Corner
+
+Here's a question you might get:
+
+> "Why did you create separate extractors instead of putting everything into one function?"
+
+A strong answer:
+
+> "Each extractor has a single responsibility for reading one file format. Using a shared interface and a factory makes the Extract layer extensible. Supporting a new source, such as Parquet or a REST API, only requires implementing another extractor without modifying the rest of the pipeline. This follows the Open/Closed Principle and keeps the code easier to test and maintain."
+
+---
+
+## One improvement I'd make before continuing
+
+Up to now we've been writing the project from the inside out. Before we move to the Transform layer, I'd like to introduce **end-to-end pipeline orchestration**.
+
+We'll create an `ETLPipeline` class that coordinates:
+
+```text
+Extract
+   ↓
+Profile
+   ↓
+Transform
+   ↓
+Validate
+   ↓
+Load
+```
+
+Initially, only the Extract and Profile stages will do real work. The others will be placeholders. This gives us a complete pipeline from the beginning, and each new sprint will replace a placeholder with a working implementation. That's much closer to how production teams evolve complex systems and will make it easier for you to understand how all the pieces fit together rather than treating each stage as an isolated exercise.
+
+</details>
+
+<br/><hr/><br/>
