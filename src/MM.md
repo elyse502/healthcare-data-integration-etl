@@ -1461,3 +1461,405 @@ One small suggestion before we move on: after a few more foundational sprints, w
 </details>
 
 <br/><hr/><br/>
+
+<details>
+<summary><b>Sprint-5</b></summary>
+
+This is the point where we stop talking about architecture and start building the engine that powers the entire ETL pipeline.
+
+Everything we build after this will rely on the database layer.
+
+This is exactly why we're spending time getting it right.
+
+---
+
+# Sprint 5: Building the Database Layer
+
+## First, let's answer a question.
+
+Suppose I ask you:
+
+> "How does SQLAlchemy talk to PostgreSQL?"
+
+Many people answer:
+
+> "Through a connection."
+
+That's true, but incomplete.
+
+The flow is actually:
+
+```text
+Your Python Code
+        │
+        ▼
+SQLAlchemy Session
+        │
+        ▼
+SQLAlchemy Engine
+        │
+        ▼
+Connection Pool
+        │
+        ▼
+psycopg2 Driver
+        │
+        ▼
+PostgreSQL
+```
+
+Every layer has a purpose.
+
+Let's understand each one.
+
+---
+
+# The Engine
+
+Think of the Engine as the application's gateway to the database.
+
+It knows:
+
+- Which database we're using.
+- Where it's located.
+- Which driver to use.
+- How to create connections.
+- How to reuse existing connections.
+
+It does not execute your business logic.
+
+It simply manages access to the database.
+
+Interview question:
+
+> What is a SQLAlchemy Engine?
+
+Answer:
+
+> The Engine is the central object responsible for managing database connectivity. It creates and manages a pool of database connections and serves as the entry point for communicating with the database.
+
+---
+
+# Why Connection Pooling?
+
+Imagine 100 users start the ETL job at the same time.
+
+Without pooling:
+
+```text
+Request 1 → Open Connection
+Request 2 → Open Connection
+Request 3 → Open Connection
+...
+```
+
+Opening database connections is expensive.
+
+Instead:
+
+```text
+Pool
+
+Connection 1
+Connection 2
+Connection 3
+Connection 4
+
+Reuse
+Reuse
+Reuse
+Reuse
+```
+
+The Engine keeps a pool of reusable connections.
+
+This is one reason SQLAlchemy scales well.
+
+---
+
+# Creating `connection.py`
+
+```python
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from src.config.settings import settings
+
+DATABASE_URL = (
+    f"postgresql://{settings.database_user}:"
+    f"{settings.database_password}@"
+    f"{settings.database_host}:"
+    f"{settings.database_port}/"
+    f"{settings.database_name}"
+)
+
+engine = create_engine(
+    DATABASE_URL,
+    echo=False,
+    future=True,
+)
+
+SessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+)
+```
+
+---
+
+## Let's understand every line.
+
+### `DATABASE_URL`
+
+This builds:
+
+```text
+postgresql://postgres:password@localhost:5432/healthcare_dw
+```
+
+This is the standard PostgreSQL connection string.
+
+---
+
+### `create_engine()`
+
+This creates the Engine.
+
+Notice something important.
+
+It does not connect immediately.
+
+It waits until the first query.
+
+This behavior is called lazy connection.
+
+Interview question:
+
+> Does `create_engine()` immediately connect to PostgreSQL?
+
+Answer:
+
+> No. SQLAlchemy creates the Engine immediately, but establishes a database connection only when one is first needed.
+
+---
+
+### `echo=False`
+
+If you change it to:
+
+```python
+echo=True
+```
+
+Every SQL query appears in the terminal.
+
+Very useful while learning.
+
+Later we'll replace this with structured logging.
+
+---
+
+### `future=True`
+
+Enables SQLAlchemy's modern 2.x behavior.
+
+Good practice for new projects.
+
+---
+
+# What is `SessionLocal`?
+
+This confuses many beginners.
+
+A Session is not a database connection.
+
+Think of it like this.
+
+```text
+Engine
+      │
+Creates Sessions
+      │
+Session performs work
+      │
+Connection borrowed from pool
+      │
+Connection returned to pool
+```
+
+The Session manages your interaction with the database.
+
+It tracks:
+
+- Inserts
+- Updates
+- Deletes
+- Transactions
+
+Interview question:
+
+> Why don't we use the Engine directly?
+
+Answer:
+
+> Because the Session provides a higher-level interface for working with the database. It manages transactions, tracks object changes, and coordinates communication with the Engine.
+
+---
+
+# Why `autocommit=False`?
+
+Imagine this ETL job.
+
+```text
+Insert Patient
+
+Insert Visit
+
+Insert Laboratory Result
+```
+
+Then suddenly:
+
+```text
+Power Failure
+```
+
+Without transactions:
+
+```text
+Patient inserted
+
+Visit inserted
+
+Laboratory missing
+```
+
+The database becomes inconsistent.
+
+Instead:
+
+```text
+BEGIN
+
+Insert Patient
+
+Insert Visit
+
+Insert Lab
+
+COMMIT
+```
+
+If anything fails:
+
+```text
+ROLLBACK
+```
+
+Everything is undone.
+
+This is one of the most important guarantees in ETL.
+
+Either all related data is loaded, or none of it is.
+
+---
+
+# Testing the Connection
+
+Create a temporary `main.py`.
+
+```python
+from sqlalchemy import text
+
+from src.database.connection import engine
+
+
+def main():
+    with engine.connect() as connection:
+        result = connection.execute(text("SELECT version();"))
+
+        print(result.scalar())
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Run:
+
+```bash
+python main.py
+```
+
+Expected output:
+
+```text
+PostgreSQL 17.x ...
+```
+
+If you see the PostgreSQL version, your Engine works.
+
+---
+
+# What if it fails?
+
+This is another interview opportunity.
+
+Suppose you get:
+
+```text
+OperationalError
+```
+
+How would you debug?
+
+A systematic approach:
+
+1. Is PostgreSQL running?
+2. Does the database exist?
+3. Is the username correct?
+4. Is the password correct?
+5. Is the port correct?
+6. Is the `.env` file loading?
+7. Can I connect using `psql`?
+
+Interviewers value this methodical troubleshooting process.
+
+---
+
+# What We've Built So Far
+
+```text
+src/
+
+config/
+    settings.py
+
+database/
+    connection.py
+    models.py
+    init_db.py
+```
+
+We now have:
+
+- Configuration management.
+- Environment-based settings.
+- PostgreSQL connection.
+- SQLAlchemy Engine.
+- Session factory.
+- Connection pooling.
+- Transaction support.
+
+Notice that we still haven't created a single table. That's intentional.
+
+A common mistake is to jump straight into writing SQL. Experienced engineers first establish reliable connectivity. Only then do they define the schema.
+
+## Next Sprint: Designing the Warehouse Schema
+
+This is where the project starts to resemble a real healthcare data warehouse. We'll design the tables, discuss normalization versus denormalization, explain why ETL pipelines often use staging tables, define SQLAlchemy models, and automatically create the database schema. By the end of that sprint, you'll have a functioning PostgreSQL warehouse ready to receive healthcare data.
+
+</details>
+
+<br/><hr/><br/>
