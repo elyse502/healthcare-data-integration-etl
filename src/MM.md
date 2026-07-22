@@ -1104,3 +1104,360 @@ The next sprint is where the ETL project truly begins. We'll install PostgreSQL,
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-4</b></summary>
+
+This is my favorite part because we're about to build the foundation that every ETL pipeline depends on.
+
+From this point forward, think like a data engineer, not a Python developer.
+
+A Python developer asks:
+
+> "How do I connect to PostgreSQL?"
+
+A data engineer asks:
+
+> "How should I design the warehouse so millions of records remain manageable?"
+
+Those are two very different questions.
+
+---
+
+# Sprint 4: Designing the Data Warehouse
+
+Before writing SQLAlchemy code, we need to answer another important question.
+
+## What data are we integrating?
+
+Remember our scenario.
+
+Three hospitals send patient records every night.
+
+Hospital A
+
+```text
+patients.csv
+```
+
+Hospital B
+
+```text
+patients.xlsx
+```
+
+Hospital C
+
+```text
+patients.json
+```
+
+They don't all follow the same format.
+
+Hospital A
+
+| Patient ID | Name  | Gender | Birth Date |
+| ---------- | ----- | ------ | ---------- |
+| P001       | Alice | F      | 1999-01-15 |
+
+Hospital B
+
+| ID   | Full Name   | Sex    | DOB        |
+| ---- | ----------- | ------ | ---------- |
+| P001 | Alice Smith | Female | 15/01/1999 |
+
+Hospital C
+
+```json
+{
+  "patient_id": "P001",
+  "patient_name": "Alice Smith",
+  "gender": "female",
+  "date_of_birth": "1999-01-15"
+}
+```
+
+Our ETL pipeline will standardize these into one format.
+
+---
+
+# Where do we put the raw data?
+
+Many beginners load directly into the final table.
+
+Don't.
+
+Professional ETL pipelines almost always use a staging layer.
+
+The flow becomes:
+
+```text
+CSV / Excel / JSON
+          │
+          ▼
+     Staging Tables
+          │
+          ▼
+ Transformation
+          │
+          ▼
+ Validation
+          │
+          ▼
+ Warehouse Tables
+```
+
+Why?
+
+Suppose today's data contains 50,000 records.
+
+One thousand are invalid.
+
+If you loaded directly into production tables, you've already polluted your warehouse.
+
+Instead:
+
+```
+Raw Data
+
+↓
+
+Staging
+
+↓
+
+Validate
+
+↓
+
+Warehouse
+```
+
+The warehouse only receives trusted data.
+
+This is an important interview topic.
+
+---
+
+# Our Database Design
+
+We'll keep it simple but realistic.
+
+```
+healthcare_dw
+
+│
+
+├── staging_patients
+
+├── patients
+
+├── etl_job_runs
+
+└── data_quality_reports
+```
+
+Let's examine each table.
+
+---
+
+## staging_patients
+
+Temporary storage.
+
+Contains exactly what hospitals send.
+
+No cleaning.
+
+No transformations.
+
+Purpose:
+
+- Debugging
+- Auditing
+- Validation
+
+---
+
+## patients
+
+Final warehouse table.
+
+Every record is:
+
+- Clean
+- Valid
+- Standardized
+- Analytics-ready
+
+---
+
+## etl_job_runs
+
+Tracks every pipeline execution.
+
+Example
+
+| Run ID | Started | Finished | Status  |
+| ------ | ------- | -------- | ------- |
+| 1      | 08:00   | 08:01    | Success |
+
+Large companies always monitor ETL jobs.
+
+If someone asks:
+
+> "Did yesterday's pipeline run?"
+
+The answer comes from this table.
+
+---
+
+## data_quality_reports
+
+Stores validation results.
+
+Example
+
+| Rule               | Failed |
+| ------------------ | ------ |
+| Missing IDs        | 5      |
+| Invalid DOB        | 12     |
+| Duplicate Patients | 8      |
+
+Instead of searching log files, analysts query this table.
+
+---
+
+# Folder Structure Update
+
+Our project grows.
+
+```
+src/
+
+    database/
+
+        connection.py
+
+        models.py
+
+        init_db.py
+```
+
+Notice something.
+
+Each file has one job.
+
+```
+connection.py
+```
+
+Creates database connections.
+
+---
+
+```
+models.py
+```
+
+Defines tables.
+
+---
+
+```
+init_db.py
+```
+
+Creates the database schema.
+
+Single Responsibility Principle again.
+
+---
+
+# SQLAlchemy Architecture
+
+We'll use SQLAlchemy because it separates concerns cleanly.
+
+```
+Application
+
+↓
+
+SQLAlchemy ORM
+
+↓
+
+PostgreSQL Driver
+
+↓
+
+PostgreSQL
+```
+
+We write Python.
+
+SQLAlchemy translates it into SQL.
+
+The PostgreSQL driver sends the SQL to the database.
+
+---
+
+# Why SQLAlchemy?
+
+Interview question:
+
+> "Why not use psycopg2 directly?"
+
+A good answer:
+
+- Cleaner code
+- Easier maintenance
+- Connection pooling
+- Transaction management
+- Database portability
+- ORM support when appropriate
+- Strong ecosystem
+
+We still use `psycopg2` underneath, but SQLAlchemy manages much of the repetitive work.
+
+---
+
+# What Happens Next?
+
+The next sprint is where we'll write our first "real" backend code.
+
+We'll build:
+
+```
+Database Engine
+
+↓
+
+Session Factory
+
+↓
+
+Connection Test
+
+↓
+
+Automatic Schema Creation
+```
+
+You'll learn:
+
+- What an engine is
+- What a session is
+- Why sessions are not connections
+- What connection pooling is
+- How transactions work
+- Why ETL pipelines rely on transactions to protect data integrity
+- How SQLAlchemy organizes database access
+
+This is where the project starts to feel like a production data engineering system rather than a collection of scripts.
+
+One small suggestion before we move on: after a few more foundational sprints, we'll create our first sample datasets and run the pipeline end to end. Seeing data move from raw files into a PostgreSQL warehouse will make every concept we've covered feel much more concrete and easier to remember.
+
+</details>
+
+<br/><hr/><br/>
