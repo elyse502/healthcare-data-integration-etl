@@ -5497,3 +5497,358 @@ This is an excellent real-world example of why ETL engineers care about data typ
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-14</b></summary>
+
+Excellent. This sprint is one of my favorites because it teaches a lesson that separates junior developers from data engineers.
+
+You already discovered the bug yourself.
+
+```text
+0788123456
+```
+
+became
+
+```text
+788123456
+```
+
+Nothing crashed.
+
+No exception occurred.
+
+The pipeline "worked."
+
+But the data became wrong.
+
+This is the most dangerous kind of ETL bug: **silent data corruption**.
+
+---
+
+# Sprint 14: Preserve Business Identifiers During Extraction
+
+## User Story
+
+> As a data engineer, I want business identifiers such as phone numbers and patient IDs preserved exactly as received so downstream systems receive accurate data.
+
+---
+
+# First Principle
+
+Ask yourself:
+
+Is a phone number a number?
+
+Mathematically:
+
+```text
+0788123456 + 1
+```
+
+doesn't make sense.
+
+Can you multiply a phone number?
+
+Divide it?
+
+Average it?
+
+No.
+
+A phone number is an identifier.
+
+Identifiers are text.
+
+The same applies to:
+
+- Patient IDs
+- National IDs
+- Passport numbers
+- Medical Record Numbers (MRNs)
+- ZIP codes
+- Postal codes
+
+If you store them as integers, you lose information.
+
+---
+
+# Where Should We Fix This?
+
+Many beginners write:
+
+```python
+df["phone_number"] = df["phone_number"].astype(str)
+```
+
+inside the cleaning step.
+
+That works...
+
+But it's the wrong layer.
+
+Remember our ETL responsibilities:
+
+| Stage     | Responsibility         |
+| --------- | ---------------------- |
+| Extract   | Read data correctly    |
+| Transform | Change business values |
+| Validate  | Check quality          |
+| Load      | Save data              |
+
+The Extract layer should read the data using the correct data types.
+
+---
+
+# Updating the CSV Extractor
+
+Instead of:
+
+```python
+return pd.read_csv(source)
+```
+
+we'll explicitly define data types.
+
+```python
+from pathlib import Path
+
+import pandas as pd
+
+from src.extract.base import BaseExtractor
+
+
+class CSVExtractor(BaseExtractor):
+    """Extract data from CSV files."""
+
+    def extract(self, source: Path) -> pd.DataFrame:
+        return pd.read_csv(
+            source,
+            dtype={
+                "Patient ID": "string",
+                "Phone": "string",
+            },
+        )
+```
+
+Notice something.
+
+We're preserving identifiers exactly as they appear.
+
+---
+
+# Updating the Excel Extractor
+
+Excel is slightly different.
+
+```python
+class ExcelExtractor(BaseExtractor):
+    """Extract data from Excel files."""
+
+    def extract(self, source: Path) -> pd.DataFrame:
+        return pd.read_excel(
+            source,
+            dtype={
+                "ID": "string",
+                "Telephone": "string",
+            },
+        )
+```
+
+---
+
+# Updating the JSON Extractor
+
+JSON usually preserves strings naturally.
+
+But we still make it explicit.
+
+```python
+class JSONExtractor(BaseExtractor):
+    """Extract data from JSON files."""
+
+    def extract(self, source: Path) -> pd.DataFrame:
+        dataframe = pd.read_json(source)
+
+        dataframe["patient_id"] = dataframe["patient_id"].astype("string")
+        dataframe["phone"] = dataframe["phone"].astype("string")
+
+        return dataframe
+```
+
+---
+
+# Why Not Convert Every Column to String?
+
+I've seen beginners do this:
+
+```python
+df = df.astype(str)
+```
+
+Never do that.
+
+Why?
+
+Because then:
+
+Dates become strings again.
+
+Numbers become strings.
+
+Booleans become strings.
+
+You lose useful types.
+
+Only preserve identifiers as strings.
+
+---
+
+# Verify the Fix
+
+Run:
+
+```python
+print(dataframe.dtypes)
+```
+
+Expected:
+
+```text
+patient_id         string
+full_name          object
+gender             object
+date_of_birth      datetime64[ns]
+phone_number       string
+district           object
+```
+
+Much better.
+
+---
+
+# Verify the Values
+
+Run:
+
+```python
+print(dataframe["phone_number"])
+```
+
+Expected:
+
+```text
+0    0788123456
+1    0788456789
+```
+
+Notice the leading zero is still there.
+
+Mission accomplished.
+
+---
+
+# Another Real-World Scenario
+
+Suppose another hospital sends:
+
+```text
+00123456789
+```
+
+If Pandas reads it as an integer:
+
+```text
+123456789
+```
+
+You've permanently lost the leading zeros.
+
+No cleaning function can recover them because the original information is gone.
+
+That's why data engineers care so much about reading data correctly.
+
+---
+
+# Small Refactor
+
+Our extractors now repeat the `dtype` dictionaries.
+
+As the project grows, duplication becomes a maintenance problem.
+
+Let's centralize the schema.
+
+Create:
+
+```text
+src/
+    extract/
+        schemas.py
+```
+
+```python
+CSV_DTYPES = {
+    "Patient ID": "string",
+    "Phone": "string",
+}
+
+EXCEL_DTYPES = {
+    "ID": "string",
+    "Telephone": "string",
+}
+```
+
+Then use:
+
+```python
+from src.extract.schemas import CSV_DTYPES
+
+return pd.read_csv(
+    source,
+    dtype=CSV_DTYPES,
+)
+```
+
+Now if another identifier column is added, we update one place.
+
+---
+
+# Interview Question
+
+A hiring manager asks:
+
+> "Why store phone numbers as strings instead of integers?"
+
+A strong answer:
+
+> "Phone numbers are business identifiers, not numeric values. They aren't used in mathematical operations, and storing them as integers removes leading zeros and formatting information. Reading them as strings preserves the original data and prevents silent corruption during extraction."
+
+That's exactly the kind of practical reasoning interviewers look for.
+
+---
+
+# 🚀 Before Sprint 15
+
+So far we've standardized:
+
+- Column names
+- Gender values
+- Date formats
+- Identifier data types
+
+Our pipeline is getting stronger, but it still accepts bad data without checking it.
+
+The next major milestone is the **Validation layer**, where we'll start enforcing business rules such as:
+
+- Patient ID must not be missing.
+- Date of birth must not be in the future.
+- Gender must be either `Male` or `Female`.
+- Phone numbers must match Rwanda's expected format.
+- Duplicate patient IDs should be detected.
+
+This is where your project starts looking like a production-grade ETL pipeline rather than a data cleaning script. We'll also introduce validation reports and failed-record handling, both of which are common requirements in enterprise data engineering.
+
+</details>
+
+<br/><hr/><br/>
