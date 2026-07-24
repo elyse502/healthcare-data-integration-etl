@@ -6255,3 +6255,390 @@ With those tests in place, every future change becomes much safer because we can
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-16</b></summary>
+
+I was actually hoping we'd reach this point.
+
+Up to now, we've built a good ETL pipeline, but if you showed it to a senior data engineer, they'd probably ask:
+
+> "Where are your tests?"
+
+In production, ETL without tests is risky.
+
+One change to a transformation rule can silently corrupt millions of records.
+
+So before we write the Load layer, we're going to become software engineers for one sprint.
+
+---
+
+# Sprint 16: Unit Testing the ETL Pipeline
+
+## Business Requirement
+
+> As an engineering team, we want automated tests so changes to transformation and validation rules don't introduce regressions.
+
+Notice something.
+
+This requirement isn't for the business.
+
+It's for the engineering team.
+
+That's common in real projects.
+
+---
+
+# Why Test ETL?
+
+Imagine you change this mapping:
+
+```python
+"F": "Female"
+```
+
+to
+
+```python
+"F": "F"
+```
+
+The code still runs.
+
+No exceptions.
+
+No warnings.
+
+But every dashboard now shows:
+
+```text
+Female: 0
+
+F: 450,000
+```
+
+Testing prevents these silent failures.
+
+---
+
+# Install pytest
+
+```bash
+pip install pytest
+```
+
+Freeze dependencies:
+
+```bash
+pip freeze > requirements.txt
+```
+
+---
+
+# Project Structure
+
+Create a `tests` directory.
+
+```text
+tests/
+
+    test_standardizer.py
+
+    test_cleaner.py
+
+    test_validator.py
+```
+
+Notice something.
+
+The structure mirrors `src`.
+
+That's intentional.
+
+---
+
+# Test 1: Column Standardization
+
+`tests/test_standardizer.py`
+
+```python
+import pandas as pd
+
+from src.transform.standardizer import DataStandardizer
+
+
+def test_standardize_hospital_a_columns():
+    dataframe = pd.DataFrame(
+        {
+            "Patient ID": ["P001"],
+            "Name": ["Alice"],
+            "Gender": ["F"],
+            "DOB": ["1999-01-15"],
+            "Phone": ["0788123456"],
+            "District": ["Gasabo"],
+        }
+    )
+
+    standardizer = DataStandardizer()
+
+    result = standardizer.standardize(
+        dataframe,
+        "hospital_a",
+    )
+
+    assert list(result.columns) == [
+        "patient_id",
+        "full_name",
+        "gender",
+        "date_of_birth",
+        "phone_number",
+        "district",
+    ]
+```
+
+Notice how small the test is.
+
+One responsibility.
+
+One assertion.
+
+---
+
+# Test 2: Gender Cleaning
+
+`tests/test_cleaner.py`
+
+```python
+import pandas as pd
+
+from src.transform.cleaners import DataCleaner
+
+
+def test_gender_standardization():
+    dataframe = pd.DataFrame(
+        {
+            "gender": [
+                "F",
+                "Female",
+                "female",
+                "MALE",
+                "m",
+            ]
+        }
+    )
+
+    cleaner = DataCleaner()
+
+    result = cleaner.clean_gender(dataframe)
+
+    assert result["gender"].tolist() == [
+        "Female",
+        "Female",
+        "Female",
+        "Male",
+        "Male",
+    ]
+```
+
+Simple.
+
+Readable.
+
+---
+
+# Test 3: Date Cleaning
+
+Add another test.
+
+```python
+def test_date_conversion():
+    dataframe = pd.DataFrame(
+        {
+            "date_of_birth": [
+                "1999-01-15",
+                "15/01/1999",
+                "invalid",
+            ]
+        }
+    )
+
+    cleaner = DataCleaner()
+
+    result = cleaner.clean_date_of_birth(dataframe)
+
+    assert result["date_of_birth"].isna().sum() == 1
+```
+
+We're checking behavior, not implementation.
+
+That's a good testing principle.
+
+---
+
+# Test 4: Validator
+
+`tests/test_validator.py`
+
+```python
+import pandas as pd
+
+from src.validate.validator import DataValidator
+
+
+def test_validation_counts():
+    dataframe = pd.DataFrame(
+        {
+            "patient_id": ["P001", None],
+            "gender": ["Male", "Unknown"],
+            "date_of_birth": [
+                "1999-01-15",
+                None,
+            ],
+        }
+    )
+
+    dataframe["date_of_birth"] = pd.to_datetime(
+        dataframe["date_of_birth"],
+        errors="coerce",
+    )
+
+    validator = DataValidator()
+
+    report = validator.validate(dataframe)
+
+    assert report["missing_patient_ids"] == 1
+    assert report["invalid_genders"] == 1
+    assert report["invalid_dates"] == 1
+```
+
+This test verifies all three business rules.
+
+---
+
+# Running Tests
+
+From the project root:
+
+```bash
+pytest
+```
+
+Expected:
+
+```text
+============================
+
+4 passed
+
+============================
+```
+
+If one transformation breaks, you'll immediately know.
+
+---
+
+# Why Not Test Private Methods?
+
+Because users don't interact with private methods.
+
+They use public methods like:
+
+```python
+clean_gender()
+
+validate()
+
+standardize()
+```
+
+Test behavior.
+
+Not implementation details.
+
+---
+
+# Add Testing to GitHub Actions
+
+Create:
+
+```text
+.github/
+
+    workflows/
+
+        ci.yml
+```
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches:
+      - "**"
+
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install -r requirements.txt
+
+      - run: pytest
+```
+
+Now every push automatically runs your tests.
+
+This is exactly what companies do.
+
+---
+
+# Interview Corner
+
+An interviewer asks:
+
+> "Why write unit tests for ETL pipelines?"
+
+A strong answer:
+
+> "ETL pipelines transform large volumes of data, so a small change can silently corrupt thousands of records. Unit tests verify transformation and validation rules in isolation, allowing regressions to be detected automatically before deployment. They also make refactoring safer and improve confidence in the pipeline."
+
+---
+
+# 🚀 Now We Reach the Final Major Component
+
+Everything we've built so far has been preparing for one goal:
+
+```text
+Extract
+      ↓
+Transform
+      ↓
+Validate
+      ↓
+Load
+```
+
+The next sprint is the **Load layer**, where we'll persist only valid records into PostgreSQL using SQLAlchemy ORM.
+
+Unlike many tutorials that simply call `to_sql()`, we'll build a production-style loader with:
+
+- Database transactions.
+- Bulk inserts.
+- Rollback on failure.
+- Job statistics.
+- ETL run tracking.
+
+This is where your project will begin to resemble the responsibilities described in the job posting, especially around building reliable, maintainable data integration pipelines.
+
+</details>
+
+<br/><hr/><br/>
