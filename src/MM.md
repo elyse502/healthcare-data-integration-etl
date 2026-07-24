@@ -7351,3 +7351,557 @@ This is the pattern I recommend we adopt before we continue, because it's much c
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-18</b></summary>
+
+Great. Before we implement incremental loading and upserts, we will make the session handling cleaner as discussed. This is a small refactor, but it is important because it prepares the project for production-style execution.
+
+This sprint has two goals:
+
+1. Improve database session lifecycle management.
+2. Make the Load stage idempotent using PostgreSQL upserts.
+
+---
+
+# Sprint 18: Transaction Management and Idempotent Loading
+
+## Part 1: Refactor Database Session Management
+
+Currently, we have something like:
+
+```python
+self.session = SessionLocal()
+self.loader = DataLoader(self.session)
+```
+
+inside `ETLPipeline.__init__`.
+
+The problem:
+
+The pipeline object now owns a database connection.
+
+Imagine an Airflow job:
+
+```
+00:00 Pipeline starts
+00:05 Extraction completes
+00:10 Transformation completes
+00:15 Loading completes
+```
+
+The database connection stays open during the entire process.
+
+That is unnecessary.
+
+A better design:
+
+```
+Pipeline starts
+      |
+      |
+Create session
+      |
+      |
+Extract
+Transform
+Validate
+Load
+      |
+      |
+Close session
+```
+
+The session only exists when we need the database.
+
+---
+
+# Step 1: Update `connection.py`
+
+Open:
+
+```
+src/database/connection.py
+```
+
+Make sure it looks like:
+
+```python
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from src.config.settings import settings
+
+
+engine = create_engine(
+    settings.database_url,
+    echo=False,
+)
+
+
+SessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+)
+```
+
+Now `SessionLocal()` creates a fresh session.
+
+---
+
+# Step 2: Update `ETLPipeline`
+
+Open:
+
+```
+src/pipeline/etl_pipeline.py
+```
+
+Remove:
+
+```python
+self.session = SessionLocal()
+self.loader = DataLoader(self.session)
+```
+
+from `__init__`.
+
+Your constructor becomes:
+
+```python
+from src.profiling.profiler import DataProfiler
+from src.transform.standardizer import DataStandardizer
+from src.transform.cleaners import DataCleaner
+from src.validate.validator import DataValidator
+
+
+class ETLPipeline:
+
+    def __init__(self):
+        self.profiler = DataProfiler()
+        self.standardizer = DataStandardizer()
+        self.cleaner = DataCleaner()
+        self.validator = DataValidator()
+```
+
+The pipeline now only owns reusable components.
+
+---
+
+# Step 3: Create the Session Inside `run()`
+
+Add:
+
+```python
+from src.database.connection import SessionLocal
+from src.load.loader import DataLoader
+```
+
+Then update your `run()` method.
+
+The structure becomes:
+
+```python
+def run(self, source):
+
+    dataframe = self.extract(source)
+
+    dataframe = self.standardize(dataframe)
+
+    dataframe = self.clean(dataframe)
+
+    validation = self.validator.validate(dataframe)
+
+    with SessionLocal() as session:
+
+        loader = DataLoader(session)
+
+        loader.load(dataframe)
+```
+
+The important part:
+
+```python
+with SessionLocal() as session:
+```
+
+Python automatically closes the session after the block finishes.
+
+---
+
+Now our architecture is:
+
+```
+ETLPipeline
+      |
+      |
+SessionLocal()
+      |
+      |
+DataLoader
+      |
+      |
+Repository
+      |
+      |
+PostgreSQL
+```
+
+Cleaner.
+
+---
+
+# Part 2: Making the Loader Idempotent
+
+Now we solve the bigger issue.
+
+Current behavior:
+
+First run:
+
+```
+P001
+P002
+P003
+```
+
+Database:
+
+```
+P001
+P002
+P003
+```
+
+Second run:
+
+```
+P001
+P002
+P003
+```
+
+Database says:
+
+```
+ERROR:
+duplicate key violates unique constraint
+```
+
+That is bad for scheduled pipelines.
+
+A production pipeline should safely handle reruns.
+
+---
+
+# What is an Upsert?
+
+Upsert means:
+
+```
+INSERT
+or
+UPDATE
+```
+
+Meaning:
+
+If the record does not exist:
+
+```
+INSERT
+```
+
+If the record already exists:
+
+```
+UPDATE
+```
+
+Example:
+
+Existing database:
+
+| patient_id | name  |
+| ---------- | ----- |
+| P001       | Alice |
+
+Incoming data:
+
+| patient_id | name        |
+| ---------- | ----------- |
+| P001       | Alice Smith |
+
+Instead of failing:
+
+The database updates:
+
+| patient_id | name        |
+| ---------- | ----------- |
+| P001       | Alice Smith |
+
+---
+
+# Step 4: Update Repository
+
+Open:
+
+```
+src/load/repository.py
+```
+
+Currently:
+
+```python
+self.session.add_all(patients)
+```
+
+Replace it with PostgreSQL conflict handling.
+
+```python
+from sqlalchemy.dialects.postgresql import insert
+
+from src.database.models import Patient
+
+
+class PatientRepository:
+
+    def __init__(self, session):
+        self.session = session
+
+
+    def save_all(self, patients):
+
+        values = [
+            {
+                "patient_id": patient.patient_id,
+                "full_name": patient.full_name,
+                "gender": patient.gender,
+                "date_of_birth": patient.date_of_birth,
+                "phone_number": patient.phone_number,
+                "district": patient.district,
+            }
+            for patient in patients
+        ]
+
+        statement = insert(Patient).values(values)
+
+        statement = statement.on_conflict_do_update(
+            index_elements=["patient_id"],
+            set_={
+                "full_name": statement.excluded.full_name,
+                "gender": statement.excluded.gender,
+                "date_of_birth": statement.excluded.date_of_birth,
+                "phone_number": statement.excluded.phone_number,
+                "district": statement.excluded.district,
+            },
+        )
+
+        self.session.execute(statement)
+```
+
+---
+
+# Let's understand this.
+
+This part:
+
+```python
+insert(Patient)
+```
+
+creates:
+
+```sql
+INSERT INTO patients
+```
+
+This:
+
+```python
+index_elements=["patient_id"]
+```
+
+means:
+
+"If patient_id already exists..."
+
+Because our model has:
+
+```python
+unique=True
+```
+
+on:
+
+```python
+patient_id
+```
+
+Then:
+
+```python
+on_conflict_do_update()
+```
+
+means:
+
+"Update instead of failing."
+
+---
+
+# Step 5: Update Loader Transaction Handling
+
+`loader.py`
+
+```python
+class DataLoader:
+
+    def __init__(self, session):
+        self.repository = PatientRepository(session)
+
+
+    def load(self, dataframe):
+
+        patients = []
+
+        for row in dataframe.itertuples(index=False):
+
+            patients.append(
+                Patient(
+                    patient_id=row.patient_id,
+                    full_name=row.full_name,
+                    gender=row.gender,
+                    date_of_birth=row.date_of_birth.date(),
+                    phone_number=row.phone_number,
+                    district=row.district,
+                )
+            )
+
+        self.repository.save_all(patients)
+
+        self.repository.session.commit()
+```
+
+Now:
+
+- Successful load → commit.
+- Failure → exception.
+
+We can add rollback handling afterward.
+
+---
+
+# Testing Idempotency
+
+Run the pipeline:
+
+```bash
+python main.py
+```
+
+Check:
+
+```sql
+SELECT COUNT(*) FROM patients;
+```
+
+Example:
+
+```
+2
+```
+
+Run again:
+
+```bash
+python main.py
+```
+
+Check again:
+
+```sql
+SELECT COUNT(*) FROM patients;
+```
+
+Still:
+
+```
+2
+```
+
+No duplicates.
+
+Now modify:
+
+```
+Alice Smith
+```
+
+to:
+
+```
+Alice Johnson
+```
+
+Run again.
+
+Database updates:
+
+```
+Alice Johnson
+```
+
+without inserting another row.
+
+---
+
+# Interview Corner
+
+Question:
+
+> "How do you make an ETL pipeline safe to rerun?"
+
+Strong answer:
+
+> "I design the pipeline to be idempotent. The load stage uses upsert logic based on business keys, so existing records are updated while new records are inserted. Database transactions ensure partial failures do not leave inconsistent states."
+
+---
+
+## Next Sprint Preview
+
+Now the pipeline has:
+
+✅ Extract
+✅ Profile
+✅ Transform
+✅ Validate
+✅ Load
+✅ Transactions
+✅ Idempotency
+
+The next missing production feature is **observability**.
+
+Right now, if the pipeline runs overnight and fails, nobody knows:
+
+- When it started.
+- How many records were processed.
+- How many failed.
+- Which stage failed.
+- How long extraction took.
+
+Next sprint we'll add:
+
+- Structured logging.
+- ETL job tracking table.
+- Execution metrics.
+- Pipeline run history.
+
+This maps directly to the job requirement around:
+
+> "Monitor system health, troubleshoot failures, and assist in diagnosing integration issues."
+
+</details>
+
+<br/><hr/><br/>

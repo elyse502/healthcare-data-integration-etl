@@ -20,37 +20,30 @@ class ETLPipeline:
         self.standardizer = DataStandardizer()
         self.cleaner = DataCleaner()
         self.validator = DataValidator()
-        self.session = SessionLocal()
-
-        self.loader = DataLoader(self.session)
 
     def run(self, source: Path, source_system: str):
-        try:
-            extractor = ExtractorFactory.create(source)
+        extractor = ExtractorFactory.create(source)
 
-            dataframe = extractor.extract(source)
+        dataframe = extractor.extract(source)
 
-            profile = self.profiler.profile(dataframe)
-            print(profile)
+        profile = self.profiler.profile(dataframe)
+        print(profile)
 
-            dataframe = self.standardizer.standardize(
-                dataframe,
-                source_system=source_system,
-            )
-            
-            dataframe = self.cleaner.clean_gender(dataframe)
+        dataframe = self.standardizer.standardize(
+            dataframe,
+            source_system=source_system,
+        )
+        
+        dataframe = self.cleaner.clean_gender(dataframe)
 
-            dataframe = self.cleaner.clean_date_of_birth(dataframe)
-            
-            validation_results = self.validator.validate(dataframe)
+        dataframe = self.cleaner.clean_date_of_birth(dataframe)
+        
+        validation_results = self.validator.validate(dataframe)
 
-            ValidationReport.print(validation_results)
-            
-            self.loader.load(dataframe)
+        ValidationReport.print(validation_results)
+        
+        with SessionLocal() as session:
+            loader = DataLoader(session)
+            loader.load(dataframe)
 
-            print("\nStandardized columns:")
-            print(dataframe.columns.tolist())
-
-            return dataframe
-        finally:
-            self.session.close()
+        return dataframe
