@@ -4,6 +4,8 @@ from src.extract.factory import ExtractorFactory
 from src.profiling.profiler import DataProfiler
 from src.transform.standardizer import DataStandardizer
 from src.transform.cleaners import DataCleaner
+from src.validate.validator import DataValidator
+from src.validate.report import ValidationReport
 
 
 class ETLPipeline:
@@ -13,6 +15,7 @@ class ETLPipeline:
         self.profiler = DataProfiler()
         self.standardizer = DataStandardizer()
         self.cleaner = DataCleaner()
+        self.validator = DataValidator()
 
     def run(self, source: Path, source_system: str):
         extractor = ExtractorFactory.create(source)
@@ -30,6 +33,10 @@ class ETLPipeline:
         dataframe = self.cleaner.clean_gender(dataframe)
 
         dataframe = self.cleaner.clean_date_of_birth(dataframe)
+        
+        validation_results = self.validator.validate(dataframe)
+
+        ValidationReport.print(validation_results)
 
         print("\nStandardized columns:")
         print(dataframe.columns.tolist())

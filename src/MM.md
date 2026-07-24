@@ -5852,3 +5852,406 @@ This is where your project starts looking like a production-grade ETL pipeline r
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-15</b></summary>
+
+Excellent. We've now reached what I consider the heart of professional ETL.
+
+Many beginners think ETL is:
+
+```text
+Read CSV
+↓
+
+Clean Data
+↓
+
+Insert into Database
+```
+
+Professional ETL is:
+
+```text
+Extract
+↓
+
+Transform
+↓
+
+Validate
+↓
+
+Load
+↓
+
+Report
+```
+
+Notice something important.
+
+**Validation is its own stage.**
+
+That distinction comes up frequently in ETL interviews.
+
+---
+
+# Sprint 15: Build the Validation Framework
+
+## Business Requirement
+
+> As a data quality analyst, I want invalid records identified before loading so only trusted data reaches the warehouse.
+
+Notice the wording.
+
+It doesn't say:
+
+> Delete invalid records.
+
+It says:
+
+> Identify them.
+
+That's an important difference.
+
+---
+
+# First Engineering Principle
+
+Validation should answer one question:
+
+> "Is this record acceptable?"
+
+It should never modify the data.
+
+For example:
+
+❌ Wrong
+
+```python
+gender = gender.title()
+```
+
+That's cleaning.
+
+✅ Correct
+
+```python
+gender in {"Male", "Female"}
+```
+
+That's validation.
+
+Keep those responsibilities separate.
+
+---
+
+# Designing the Validation Layer
+
+Instead of writing one huge validator:
+
+```python
+validate_everything()
+```
+
+We'll make each rule independent.
+
+Our structure becomes:
+
+```text
+src/
+└── validate/
+    ├── __init__.py
+    ├── validator.py
+    ├── rules.py
+    └── report.py
+```
+
+Notice the separation.
+
+- `rules.py` contains business rules.
+- `validator.py` executes them.
+- `report.py` summarizes the results.
+
+This makes the framework easy to extend.
+
+---
+
+# Step 1: Define Validation Rules
+
+Create `src/validate/rules.py`
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ValidationRule:
+    name: str
+    description: str
+```
+
+Now define our first rules.
+
+```python
+PATIENT_ID_REQUIRED = ValidationRule(
+    name="patient_id_required",
+    description="Patient ID must not be missing.",
+)
+
+VALID_GENDER = ValidationRule(
+    name="valid_gender",
+    description="Gender must be Male or Female.",
+)
+
+VALID_DATE_OF_BIRTH = ValidationRule(
+    name="valid_date_of_birth",
+    description="Date of birth must be a valid date.",
+)
+```
+
+Why use a dataclass?
+
+Because later we'll attach metadata like:
+
+- Severity
+- Error code
+- Category
+
+without changing the rest of the project.
+
+---
+
+# Step 2: Build the Validator
+
+Create `validator.py`
+
+```python
+import pandas as pd
+
+
+class DataValidator:
+    """Runs business validation rules."""
+
+    def validate(self, dataframe: pd.DataFrame) -> dict:
+        return {
+            "missing_patient_ids": dataframe["patient_id"].isna().sum(),
+            "invalid_genders": (
+                ~dataframe["gender"].isin(["Male", "Female"])
+            ).sum(),
+            "invalid_dates": dataframe["date_of_birth"].isna().sum(),
+        }
+```
+
+Notice something.
+
+We're returning counts.
+
+Not deleting rows.
+
+Not fixing data.
+
+Validation reports problems.
+
+---
+
+# Why Count Instead of Returning Rows?
+
+Because managers usually ask:
+
+> "How bad is today's data?"
+
+They don't need every row immediately.
+
+They want a summary like:
+
+```text
+Missing Patient IDs: 3
+Invalid Gender Values: 8
+Invalid Dates: 2
+```
+
+Later we'll also save the failed rows.
+
+For now, the summary is enough.
+
+---
+
+# Step 3: Integrate into the Pipeline
+
+In `ETLPipeline.__init__`:
+
+```python
+from src.validate.validator import DataValidator
+
+self.validator = DataValidator()
+```
+
+After the cleaning steps:
+
+```python
+validation_results = self.validator.validate(dataframe)
+
+print("\nValidation Report")
+print(validation_results)
+```
+
+Now the pipeline becomes:
+
+```text
+Extract
+      ↓
+Profile
+      ↓
+Standardize
+      ↓
+Clean Gender
+      ↓
+Normalize Dates
+      ↓
+Validate
+      ↓
+Return DataFrame
+```
+
+---
+
+# Step 4: Test
+
+Let's intentionally introduce bad data.
+
+```text
+Patient ID,Gender,DOB
+P001,F,1999-01-15
+,M,2000-03-01
+P003,Unknown,banana
+```
+
+After transformation:
+
+```text
+Patient ID | Gender | DOB
+--------------------------------
+P001       | Female | 1999-01-15
+           | Male   | 2000-03-01
+P003       | NaN    | NaT
+```
+
+Validation output:
+
+```text
+Validation Report
+
+Missing Patient IDs: 1
+Invalid Genders: 1
+Invalid Dates: 1
+```
+
+Exactly what we want.
+
+The pipeline continues running while clearly reporting the issues.
+
+---
+
+# Why Didn't We Stop the Pipeline?
+
+This is another interview question.
+
+Imagine processing:
+
+- 2 million records
+- 3 invalid records
+
+Should the entire ETL job fail?
+
+Usually, no.
+
+Most production systems:
+
+- Process valid records.
+- Quarantine invalid records.
+- Produce a validation report.
+- Notify the operations team.
+
+We'll build that quarantine mechanism in a later sprint.
+
+---
+
+# Improving the Output
+
+Instead of printing a dictionary:
+
+```text
+{
+    'missing_patient_ids': 1,
+    'invalid_genders': 2
+}
+```
+
+Let's make it more readable.
+
+Create `report.py`
+
+```python
+class ValidationReport:
+    @staticmethod
+    def print(results: dict) -> None:
+        print("\nValidation Report")
+        print("-" * 30)
+
+        for rule, count in results.items():
+            print(f"{rule}: {count}")
+```
+
+Then in the pipeline:
+
+```python
+ValidationReport.print(validation_results)
+```
+
+Expected output:
+
+```text
+Validation Report
+------------------------------
+missing_patient_ids: 1
+invalid_genders: 1
+invalid_dates: 1
+```
+
+Much cleaner.
+
+---
+
+# Interview Corner
+
+Question:
+
+> "Why separate validation from transformation?"
+
+Strong answer:
+
+> "Transformation standardizes and cleans data to match the target schema, while validation checks whether the transformed data satisfies business rules. Separating these concerns makes the pipeline easier to maintain, improves testability, and allows the validation stage to generate data quality reports without modifying the data."
+
+---
+
+# 🚀 One Change I'd Make Before the Next Sprint
+
+This is where I'd stop writing features for a moment and introduce **automated testing**.
+
+Right now we're manually running `main.py` after every change.
+
+That's fine for learning, but not for production.
+
+Before we implement loading into PostgreSQL, I'd like us to add `pytest` and start writing unit tests for every transformation and validation rule. For example:
+
+- `test_standardize_columns.py`
+- `test_clean_gender.py`
+- `test_clean_date_of_birth.py`
+- `test_validate_patient_id.py`
+
+With those tests in place, every future change becomes much safer because we can verify the entire ETL pipeline in seconds. It also demonstrates a software engineering mindset, which is something employers value alongside ETL knowledge.
+
+</details>
+
+<br/><hr/><br/>
