@@ -3809,3 +3809,963 @@ That's exactly how data engineering teams work. They don't build abstract "trans
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-11</b></summary>
+
+Excellent. This is exactly where I wanted us to change gears.
+
+From this point onward, **we stop building architecture and start delivering business features**.
+
+This is how professional data engineering teams work.
+
+A product owner doesn't say:
+
+> "Implement the Transform layer."
+
+They say:
+
+> "Hospital systems don't use the same column names. Make the data consistent."
+
+That's our first real requirement.
+
+---
+
+# Sprint 11: Business Requirement #1
+
+## User Story
+
+> As a Data Analyst, I want patient records from every hospital to have the same column names so I can query the warehouse without worrying about where the data came from.
+
+Simple.
+
+Realistic.
+
+Measurable.
+
+---
+
+# Understanding the Problem
+
+Let's look at our three hospitals.
+
+### Hospital A
+
+| Patient ID | Name | Gender | DOB | Phone | District |
+| ---------- | ---- | ------ | --- | ----- | -------- |
+
+### Hospital B
+
+| ID  | Full Name | Sex | Birth Date | Telephone | District Name |
+| --- | --------- | --- | ---------- | --------- | ------------- |
+
+### Hospital C
+
+| patient_id | patient_name | gender | dob | phone | district |
+| ---------- | ------------ | ------ | --- | ----- | -------- |
+
+Imagine writing SQL like:
+
+```sql
+SELECT patient_id FROM patients;
+```
+
+Which patient_id?
+
+Hospital A doesn't have one.
+
+Hospital B doesn't have one.
+
+Hospital C does.
+
+That's impossible to work with.
+
+---
+
+# Data Standardization
+
+One of the first responsibilities of ETL is creating a **canonical data model**.
+
+We'll define one standard for every incoming source.
+
+| Standard Column | Hospital A | Hospital B    | Hospital C   |
+| --------------- | ---------- | ------------- | ------------ |
+| patient_id      | Patient ID | ID            | patient_id   |
+| full_name       | Name       | Full Name     | patient_name |
+| gender          | Gender     | Sex           | gender       |
+| date_of_birth   | DOB        | Birth Date    | dob          |
+| phone_number    | Phone      | Telephone     | phone        |
+| district        | District   | District Name | district     |
+
+This table becomes our source of truth.
+
+---
+
+# Where Should This Live?
+
+Some beginners hardcode mappings inside functions.
+
+```python
+if hospital == "A":
+    ...
+```
+
+That doesn't scale.
+
+Instead, we'll create a dedicated mapping configuration.
+
+New folder:
+
+```text
+src/
+    transform/
+        mappings.py
+        standardizer.py
+```
+
+Notice the difference.
+
+- `mappings.py` stores business rules.
+- `standardizer.py` applies them.
+
+Business rules and logic stay separate.
+
+---
+
+# Step 1: Create `mappings.py`
+
+```python
+COLUMN_MAPPINGS = {
+    "hospital_a": {
+        "Patient ID": "patient_id",
+        "Name": "full_name",
+        "Gender": "gender",
+        "DOB": "date_of_birth",
+        "Phone": "phone_number",
+        "District": "district",
+    },
+    "hospital_b": {
+        "ID": "patient_id",
+        "Full Name": "full_name",
+        "Sex": "gender",
+        "Birth Date": "date_of_birth",
+        "Telephone": "phone_number",
+        "District Name": "district",
+    },
+    "hospital_c": {
+        "patient_id": "patient_id",
+        "patient_name": "full_name",
+        "gender": "gender",
+        "dob": "date_of_birth",
+        "phone": "phone_number",
+        "district": "district",
+    },
+}
+```
+
+Notice something important.
+
+There isn't a single `if` statement.
+
+Adding Hospital D later only means adding another dictionary.
+
+No existing code changes.
+
+That's the Open/Closed Principle in practice.
+
+---
+
+# Step 2: Build the Standardizer
+
+`standardizer.py`
+
+```python
+import pandas as pd
+
+from src.transform.mappings import COLUMN_MAPPINGS
+
+
+class DataStandardizer:
+    """Standardizes source datasets into a common schema."""
+
+    def standardize(
+        self,
+        dataframe: pd.DataFrame,
+        source_system: str,
+    ) -> pd.DataFrame:
+
+        mapping = COLUMN_MAPPINGS[source_system]
+
+        dataframe = dataframe.rename(columns=mapping)
+
+        return dataframe
+```
+
+That's all.
+
+Notice how small the code is.
+
+The complexity lives in the mapping, not the algorithm.
+
+That's a sign of good design.
+
+---
+
+# Updating the Pipeline
+
+Our ETL pipeline grows.
+
+```text
+Extract
+
+↓
+
+Profile
+
+↓
+
+Standardize Columns
+
+↓
+
+Return DataFrame
+```
+
+Update `ETLPipeline`:
+
+```python
+self.standardizer = DataStandardizer()
+```
+
+Then:
+
+```python
+dataframe = self.standardizer.standardize(
+    dataframe,
+    source_system="hospital_a",
+)
+```
+
+Now every downstream component receives identical column names.
+
+---
+
+# Why Standardize Early?
+
+Suppose Validation comes first.
+
+Validation would need rules like:
+
+```python
+if hospital == "A":
+    check("Patient ID")
+
+elif hospital == "B":
+    check("ID")
+```
+
+Messy.
+
+Instead, Validation always sees:
+
+```text
+patient_id
+```
+
+Transform once.
+
+Reuse everywhere.
+
+---
+
+# Testing
+
+Run:
+
+```python
+print(dataframe.columns.tolist())
+```
+
+Expected output:
+
+```text
+[
+    "patient_id",
+    "full_name",
+    "gender",
+    "date_of_birth",
+    "phone_number",
+    "district"
+]
+```
+
+No matter which hospital the data came from.
+
+That's exactly what we want.
+
+---
+
+# Git Commit
+
+```bash
+git add .
+
+git commit -m "feat(transform): standardize source column names"
+```
+
+Notice the commit scope:
+
+```text
+feat(transform):
+```
+
+As projects grow, scoped commits become much easier to scan in Git history.
+
+---
+
+# Interview Question
+
+A recruiter asks:
+
+> "Why did you standardize column names before validation?"
+
+A strong answer:
+
+> "Validation should operate on a consistent schema. By standardizing column names immediately after extraction, every downstream component works with the same data model. This removes source-specific logic from validation, loading, and reporting, making the pipeline easier to maintain and extend."
+
+---
+
+## A suggestion before Sprint 12
+
+We're about to enter the heart of ETL: data cleaning.
+
+Rather than building one giant `transform.py`, we'll implement one business rule per commit.
+
+For example:
+
+- Standardize gender values.
+- Normalize phone numbers.
+- Parse dates.
+- Trim whitespace.
+- Normalize text casing.
+- Remove duplicate records.
+
+Each rule will have:
+
+1. A clear business requirement.
+2. A focused implementation.
+3. A unit test.
+4. A dedicated commit.
+
+By the end, your Git history will read like the evolution of a real production ETL system, and you'll have excellent stories to discuss during interviews.
+
+---
+
+<details>
+    <summary><b>Updatings ETLPipeline</b></summary>
+
+Perfect. You're asking exactly the right question.
+
+This is the moment where many tutorials lose people because they say "update the pipeline" without showing the actual file and the exact lines to change.
+
+Let's do it step by step.
+
+### Your current file
+
+Open:
+
+`src/pipeline/etl_pipeline.py`
+
+Right now it probably looks similar to this:
+
+Python
+
+Run
+
+```
+from pathlib import Path
+
+from src.extract.factory import ExtractorFactory
+from src.profiling.profiler import DataProfiler
+
+
+class ETLPipeline:
+    \"\"\"Coordinates the ETL workflow.\"\"\"
+
+    def __init__(self):
+        self.profiler = DataProfiler()
+
+    def run(self, source: Path):
+        extractor = ExtractorFactory.create(source)
+
+        dataframe = extractor.extract(source)
+
+        profile = self.profiler.profile(dataframe)
+
+        print(profile)
+
+        return dataframe
+```
+
+### Step 1: Import the standardizer
+
+Add this line at the top:
+
+Python
+
+Run
+
+```
+from src.transform.standardizer import DataStandardizer
+```
+
+So the imports become:
+
+Python
+
+Run
+
+```
+from pathlib import Path
+
+from src.extract.factory import ExtractorFactory
+from src.profiling.profiler import DataProfiler
+from src.transform.standardizer import DataStandardizer
+```
+
+### Step 2: Initialize the standardizer
+
+Inside `__init__`, add:
+
+Python
+
+Run
+
+```
+self.standardizer = DataStandardizer()
+```
+
+Your `__init__` becomes:
+
+Python
+
+Run
+
+```
+def __init__(self):
+    self.profiler = DataProfiler()
+    self.standardizer = DataStandardizer()
+```
+
+This means:
+
+- `self.profiler` → profiles datasets
+
+- `self.standardizer` → standardizes column names
+
+Think of `self` as "this pipeline object owns these components."
+
+### Step 3: Apply the standardization
+
+Find this section:
+
+Python
+
+Run
+
+```
+dataframe = extractor.extract(source)
+
+profile = self.profiler.profile(dataframe)
+
+print(profile)
+
+return dataframe
+```
+
+Replace it with this:
+
+Python
+
+Run
+
+```
+dataframe = extractor.extract(source)
+
+profile = self.profiler.profile(dataframe)
+print(profile)
+
+dataframe = self.standardizer.standardize(
+    dataframe,
+    source_system=\"hospital_a\",
+)
+
+print(\"Standardized columns:\")
+print(dataframe.columns.tolist())
+
+return dataframe
+```
+
+### What changed?
+
+Before:
+
+```
+Extract
+↓
+Profile
+↓
+Return
+```
+
+After:
+
+```
+Extract
+↓
+Profile
+↓
+Standardize
+↓
+Return
+```
+
+The new line:
+
+Python
+
+Run
+
+```
+dataframe = self.standardizer.standardize(...)
+```
+
+takes the extracted DataFrame and renames its columns according to the mapping for `hospital_a`.
+
+### Step 4: Complete file
+
+Your entire `etl_pipeline.py` should now be:
+
+Python
+
+Run
+
+```
+from pathlib import Path
+
+from src.extract.factory import ExtractorFactory
+from src.profiling.profiler import DataProfiler
+from src.transform.standardizer import DataStandardizer
+
+
+class ETLPipeline:
+    \"\"\"Coordinates the ETL workflow.\"\"\"
+
+    def __init__(self):
+        self.profiler = DataProfiler()
+        self.standardizer = DataStandardizer()
+
+    def run(self, source: Path):
+        extractor = ExtractorFactory.create(source)
+
+        dataframe = extractor.extract(source)
+
+        profile = self.profiler.profile(dataframe)
+        print(profile)
+
+        dataframe = self.standardizer.standardize(
+            dataframe,
+            source_system=\"hospital_a\",
+        )
+
+        print(\"Standardized columns:\")
+        print(dataframe.columns.tolist())
+
+        return dataframe
+```
+
+### Step 5: Make sure your CSV exists
+
+You need this file:
+
+`data/raw/hospital_a/patients.csv`
+
+Example content:
+
+csv
+
+```
+Patient ID,Name,Gender,DOB,Phone,District
+P001,Alice Smith,F,1999-01-15,0788123456,Gasabo
+P002,John Doe,M,2001-03-11,0788456789,Kicukiro
+```
+
+### Step 6: Update `main.py`
+
+Make sure `main.py` contains:
+
+Python
+
+Run
+
+```
+from pathlib import Path
+
+from src.pipeline.etl_pipeline import ETLPipeline
+
+
+def main():
+    pipeline = ETLPipeline()
+
+    dataframe = pipeline.run(
+        Path(\"data/raw/hospital_a/patients.csv\")
+    )
+
+    print(\"\nPreview:\")
+    print(dataframe.head())
+
+
+if __name__ == \"__main__\":
+    main()
+```
+
+### Step 7: Run the project
+
+In your terminal:
+
+Bash
+
+```
+python main.py
+```
+
+### Expected output
+
+You should see something similar to:
+
+Terminal
+
+`DatasetProfile(rows=2, columns=6, column_names=['Patient ID', 'Name', 'Gender', 'DOB', 'Phone', 'District'], data_types={'Patient ID': 'object', 'Name': 'object', 'Gender': 'object', 'DOB': 'object', 'Phone': 'int64', 'District': 'object'}, missing_values={'Patient ID': 0, 'Name': 0, 'Gender': 0, 'DOB': 0, 'Phone': 0, 'District': 0}, duplicate_rows=0) Standardized columns: ['patient_id', 'full_name', 'gender', 'date_of_birth', 'phone_number', 'district'] Preview: patient_id full_name gender date_of_birth phone_number district 0 P001 Alice Smith F 1999-01-15 788123456 Gasabo 1 P002 John Doe M 2001-03-11 788456789 Kicukiro`
+
+### What did we prove?
+
+This is the key ETL concept.
+
+### Before extraction
+
+Columns:
+
+```
+Patient ID
+Name
+Gender
+DOB
+Phone
+District
+```
+
+### After standardization
+
+Columns:
+
+```
+patient_id
+full_name
+gender
+date_of_birth
+phone_number
+district
+```
+
+The pipeline has transformed a source-specific schema into a canonical schema.
+
+This is exactly what enterprise ETL systems do.
+
+### One subtle thing you probably noticed
+
+`Phone` became `int64`.
+
+That is actually a problem.
+
+Pandas removed the leading zero from:
+
+```
+0788123456
+```
+
+and turned it into:
+
+```
+788123456
+```
+
+This is not a bug in our code.
+
+This is a real-world ETL problem.
+
+Phone numbers are identifiers, not quantities.
+
+In the next sprint, we'll fix this properly by controlling data types during extraction, preserving leading zeros, and introducing our first production-grade data quality rule. This is exactly the kind of issue interviewers love because it shows whether you understand the difference between data representation and business meaning.
+
+---
+
+<details>
+    <summary><b>For different Format</b></summary>
+
+Excellent catch! This is exactly the kind of debugging process a data engineer goes through. Let's investigate it like professionals instead of guessing.
+
+## Step 1: What does this tell us?
+
+For the CSV, it works:
+
+```text
+Patient ID  → patient_id
+Name        → full_name
+Gender      → gender
+```
+
+For the Excel file, nothing changes:
+
+```text
+ID
+Full Name
+Sex
+Birth Date
+...
+```
+
+That means one of two things is happening:
+
+1. The wrong mapping is being selected.
+2. The mapping lookup is failing.
+
+Since there is no error, the most likely cause is that the wrong `source_system` is being passed to the standardizer.
+
+---
+
+## Step 2: Check your `main.py`
+
+If your `main.py` looks like this:
+
+```python
+pipeline.run(Path("data/raw/hospital_b/patients.xlsx"))
+```
+
+but your `ETLPipeline` still contains:
+
+```python
+dataframe = self.standardizer.standardize(
+    dataframe,
+    source_system="hospital_a",
+)
+```
+
+then that's a bug.
+
+Why?
+
+Because you're telling the pipeline:
+
+> "This Excel file came from Hospital A."
+
+So it tries to use this mapping:
+
+```python
+{
+    "Patient ID": "patient_id",
+    "Name": "full_name",
+    ...
+}
+```
+
+But your Excel columns are:
+
+```text
+ID
+Full Name
+Sex
+Birth Date
+```
+
+None of those keys exist in the Hospital A mapping.
+
+`DataFrame.rename()` silently ignores keys that don't exist.
+
+That's why nothing changes.
+
+---
+
+## Step 3: Verify your mapping
+
+Show me your `mappings.py`.
+
+It should contain something like:
+
+```python
+COLUMN_MAPPINGS = {
+    "hospital_a": {
+        "Patient ID": "patient_id",
+        "Name": "full_name",
+        "Gender": "gender",
+        "DOB": "date_of_birth",
+        "Phone": "phone_number",
+        "District": "district",
+    },
+    "hospital_b": {
+        "ID": "patient_id",
+        "Full Name": "full_name",
+        "Sex": "gender",
+        "Birth Date": "date_of_birth",
+        "Telephone": "phone_number",
+        "District Name": "district",
+    },
+}
+```
+
+Notice the keys are exactly the Excel column names.
+
+---
+
+## Step 4: This reveals another design problem
+
+This is actually a flaw in our current implementation.
+
+Right now we have:
+
+```python
+pipeline.run(source)
+```
+
+Inside the pipeline we wrote:
+
+```python
+source_system="hospital_a"
+```
+
+Hardcoding the source system is not good design.
+
+Every time you change the input file, you'd also have to change the code.
+
+A production ETL pipeline should infer the source automatically.
+
+---
+
+## A better design
+
+Instead of:
+
+```python
+pipeline.run(Path(...))
+```
+
+we'll pass both values:
+
+```python
+pipeline.run(
+    source=Path("data/raw/hospital_b/patients.xlsx"),
+    source_system="hospital_b",
+)
+```
+
+Then in `ETLPipeline`:
+
+```python
+def run(self, source: Path, source_system: str):
+    extractor = ExtractorFactory.create(source)
+
+    dataframe = extractor.extract(source)
+
+    profile = self.profiler.profile(dataframe)
+
+    dataframe = self.standardizer.standardize(
+        dataframe,
+        source_system=source_system,
+    )
+```
+
+Now when testing Hospital B:
+
+```python
+pipeline.run(
+    Path("data/raw/hospital_b/patients.xlsx"),
+    "hospital_b",
+)
+```
+
+the output becomes:
+
+```text
+patient_id
+full_name
+gender
+date_of_birth
+phone_number
+district
+```
+
+---
+
+## Even better (the approach I'd use)
+
+Since your directory structure is:
+
+```text
+data/
+    raw/
+        hospital_a/
+        hospital_b/
+        hospital_c/
+```
+
+we don't even need to pass `source_system`.
+
+We already know it.
+
+From:
+
+```text
+data/raw/hospital_b/patients.xlsx
+```
+
+we can extract:
+
+```python
+source.parent.name
+```
+
+which returns:
+
+```text
+hospital_b
+```
+
+Then the pipeline becomes:
+
+```python
+source_system = source.parent.name
+
+dataframe = self.standardizer.standardize(
+    dataframe,
+    source_system=source_system,
+)
+```
+
+Now your code becomes:
+
+```python
+pipeline.run(Path("data/raw/hospital_b/patients.xlsx"))
+```
+
+and the correct mapping is selected automatically.
+
+## This is the approach I recommend
+
+It's more scalable, removes duplicate information, and follows the principle of deriving metadata from the source whenever possible. If you add a new folder named `hospital_d`, the pipeline automatically picks up `"hospital_d"` as the source system without changing any code. That's exactly the kind of design decision that demonstrates good engineering in an interview.
+
+</details>
+
+</details>
+
+</details>
+
+<br/><hr/><br/>

@@ -6,9 +6,13 @@ from src.pipeline.etl_pipeline import ETLPipeline
 def main():
     pipeline = ETLPipeline()
 
-    pipeline.run(
-        Path("data/raw/hospital_a/patients.csv")
+    dataframe = pipeline.run(
+        source=Path("data/raw/hospital_a/patients.csv"),
+        source_system="hospital_a",
     )
+
+    print("\nPreview:")
+    print(dataframe.head())
 
 
 if __name__ == "__main__":
