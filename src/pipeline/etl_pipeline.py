@@ -3,6 +3,7 @@ from pathlib import Path
 from src.extract.factory import ExtractorFactory
 from src.profiling.profiler import DataProfiler
 from src.transform.standardizer import DataStandardizer
+from src.transform.cleaners import DataCleaner
 
 
 class ETLPipeline:
@@ -11,6 +12,7 @@ class ETLPipeline:
     def __init__(self):
         self.profiler = DataProfiler()
         self.standardizer = DataStandardizer()
+        self.cleaner = DataCleaner()
 
     def run(self, source: Path, source_system: str):
         extractor = ExtractorFactory.create(source)
@@ -24,6 +26,7 @@ class ETLPipeline:
             dataframe,
             source_system=source_system,
         )
+        dataframe = self.cleaner.clean_gender(dataframe)
 
         print("\nStandardized columns:")
         print(dataframe.columns.tolist())

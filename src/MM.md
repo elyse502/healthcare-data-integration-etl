@@ -4769,3 +4769,358 @@ It's more scalable, removes duplicate information, and follows the principle of 
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-12</b></summary>
+
+Excellent. This is where the project starts becoming interesting.
+
+We've now solved our first real business problem:
+
+> Different hospitals use different column names.
+
+Now we move to another problem that every data engineer faces.
+
+---
+
+# Sprint 12: Business Requirement #2
+
+## User Story
+
+> As a data analyst, I want gender values to be standardized so reports produce consistent results regardless of how hospitals record gender.
+
+---
+
+## The Problem
+
+Our hospitals currently send:
+
+### Hospital A
+
+| gender |
+| ------ |
+| F      |
+| M      |
+
+---
+
+### Hospital B
+
+| gender |
+| ------ |
+| Female |
+| Male   |
+
+---
+
+### Hospital C
+
+| gender |
+| ------ |
+| female |
+| male   |
+| FEMALE |
+| Male   |
+| f      |
+
+Imagine an analyst runs:
+
+```sql
+SELECT gender, COUNT(*)
+FROM patients
+GROUP BY gender;
+```
+
+Without cleaning, the result becomes:
+
+| gender | count |
+| ------ | ----: |
+| F      |   150 |
+| Female |   300 |
+| female |   210 |
+| FEMALE |    12 |
+| Male   |   275 |
+| M      |   180 |
+
+That report is useless.
+
+The business wants exactly:
+
+| gender | count |
+| ------ | ----: |
+| Female |   672 |
+| Male   |   455 |
+
+---
+
+# Important ETL Principle
+
+We are **not changing the meaning** of the data.
+
+We're standardizing its representation.
+
+That's an important distinction.
+
+---
+
+# Where Should This Logic Live?
+
+Many beginners would do:
+
+```python
+df["gender"] = ...
+```
+
+inside `ETLPipeline`.
+
+Don't.
+
+Business rules belong in the Transform layer.
+
+Let's improve our structure.
+
+```text
+src/
+└── transform/
+    ├── mappings.py
+    ├── standardizer.py
+    ├── cleaners.py
+    └── __init__.py
+```
+
+Notice we didn't add another function to `standardizer.py`.
+
+Why?
+
+Because:
+
+- `standardizer.py` → column names
+- `cleaners.py` → data values
+
+Different responsibilities.
+
+---
+
+# Step 1: Create `cleaners.py`
+
+We'll create a class instead of free functions because later it will grow to handle:
+
+- Gender
+- Phone numbers
+- Districts
+- Dates
+- Names
+
+```python
+import pandas as pd
+
+
+class DataCleaner:
+    """Applies business cleaning rules."""
+
+    GENDER_MAPPING = {
+        "F": "Female",
+        "Female": "Female",
+        "female": "Female",
+        "FEMALE": "Female",
+        "f": "Female",
+
+        "M": "Male",
+        "Male": "Male",
+        "male": "Male",
+        "MALE": "Male",
+        "m": "Male",
+    }
+
+    def clean_gender(self, dataframe: pd.DataFrame) -> pd.DataFrame:
+        dataframe = dataframe.copy()
+
+        dataframe["gender"] = (
+            dataframe["gender"]
+            .astype(str)
+            .str.strip()
+            .map(self.GENDER_MAPPING)
+        )
+
+        return dataframe
+```
+
+---
+
+# Why `copy()`?
+
+This is a great interview question.
+
+Without it:
+
+```python
+dataframe["gender"] = ...
+```
+
+we modify the original DataFrame.
+
+Sometimes that's fine.
+
+Sometimes another component still needs the original.
+
+Making a copy avoids unexpected side effects.
+
+---
+
+# Why `str.strip()`?
+
+Suppose one hospital sends:
+
+```text
+Female
+```
+
+Another sends:
+
+```text
+Female
+```
+
+(with a trailing space)
+
+Without `strip()`, those are different values.
+
+Always trim whitespace before comparing text.
+
+---
+
+# Why `map()`?
+
+We could write:
+
+```python
+if value == ...
+```
+
+for every row.
+
+That would be slow and verbose.
+
+`Series.map()` is vectorized and much faster.
+
+Pandas performs the transformation efficiently across the whole column.
+
+---
+
+# Step 2: Update the Pipeline
+
+Add the cleaner.
+
+```python
+from src.transform.cleaners import DataCleaner
+```
+
+In `__init__`:
+
+```python
+self.cleaner = DataCleaner()
+```
+
+After standardization:
+
+```python
+dataframe = self.cleaner.clean_gender(dataframe)
+```
+
+Now the flow is:
+
+```text
+Extract
+      ↓
+Profile
+      ↓
+Standardize Columns
+      ↓
+Clean Gender Values
+      ↓
+Return DataFrame
+```
+
+Notice how every stage performs exactly one task.
+
+---
+
+# Step 3: Test
+
+Before cleaning:
+
+```text
+F
+M
+Female
+female
+MALE
+```
+
+After cleaning:
+
+```text
+Female
+Male
+Female
+Female
+Male
+```
+
+You can verify with:
+
+```python
+print(dataframe["gender"].unique())
+```
+
+Expected:
+
+```text
+['Female', 'Male']
+```
+
+Only two values remain.
+
+That's exactly what we want.
+
+---
+
+# What Did We Learn?
+
+This sprint introduced several core ETL concepts:
+
+- Business rules belong in the Transform layer.
+- Keep each transformation focused on one responsibility.
+- Use vectorized Pandas operations instead of row-by-row loops.
+- Standardize values before validation and loading.
+- Small, focused transformations are easier to test and maintain.
+
+---
+
+# Interview Question
+
+An interviewer might ask:
+
+> "Why did you use a mapping dictionary instead of multiple `if` statements?"
+
+A good answer is:
+
+> "A mapping dictionary separates business rules from transformation logic. It makes the code easier to extend because adding a new representation, such as `FEMALE ` with extra whitespace or another accepted value, only requires updating the mapping rather than changing the algorithm. Using `Series.map()` is also vectorized, making it more efficient than iterating over rows."
+
+---
+
+## Looking Ahead
+
+The next sprint will tackle another real-world problem that every ETL engineer encounters: **date normalization**.
+
+Right now our datasets contain formats like:
+
+- `1999-01-15`
+- `15/01/1999`
+- `01-15-1999`
+
+Before data reaches the warehouse, all of these need to become a single ISO 8601 format (`YYYY-MM-DD`). Along the way, you'll learn about `pd.to_datetime()`, handling invalid dates, the difference between parsing errors and validation failures, and why date handling is one of the most common sources of ETL bugs. This is another topic that frequently appears in Python ETL interviews.
+
+</details>
+
+<br/><hr/><br/>
