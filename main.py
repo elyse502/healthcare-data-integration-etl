@@ -11,8 +11,8 @@ def main():
     pipeline = ETLPipeline()
 
     dataframe = pipeline.run(
-        source=Path("data/raw/hospital_c/patients.json"),
-        source_system="hospital_c",
+        source=Path("data/raw/hospital_a/patients.csv"),
+        source_system="hospital_a",
     )
 
     print("\nPreview:")
