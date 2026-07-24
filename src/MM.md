@@ -6642,3 +6642,712 @@ This is where your project will begin to resemble the responsibilities described
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-17</b></summary>
+
+Excellent. This is the sprint we've been building toward since the beginning.
+
+Everything so far has prepared us for this moment.
+
+```text
+Extract
+    ↓
+Transform
+    ↓
+Validate
+    ↓
+Load  ← We're here
+```
+
+This is where many ETL tutorials take a shortcut and write:
+
+```python
+dataframe.to_sql(...)
+```
+
+We're not going to do that.
+
+If you use `to_sql()` for everything, you'll learn very little about how production ETL systems interact with databases.
+
+We'll build a proper loading layer using SQLAlchemy ORM.
+
+---
+
+# Sprint 17: Build the Load Layer
+
+## Business Requirement
+
+> As a data engineer, I want validated patient records stored in the data warehouse so analysts have reliable data for reporting.
+
+---
+
+# First Principle
+
+The loader should have exactly one responsibility:
+
+> Persist valid data.
+
+It should not:
+
+- Rename columns
+- Fix dates
+- Clean gender values
+- Detect duplicates
+
+Those jobs are already finished.
+
+The loader trusts the previous stages.
+
+---
+
+# Project Structure
+
+Create a new package:
+
+```text
+src/
+└── load/
+    ├── __init__.py
+    ├── loader.py
+    └── repository.py
+```
+
+Notice we introduced `repository.py`.
+
+Many ETL tutorials skip this layer.
+
+We won't.
+
+Why?
+
+Because loading records and interacting with the database are two different responsibilities.
+
+---
+
+# Step 1: Create the ORM Model
+
+We created the `Base` class earlier.
+
+Now let's create our first real table.
+
+`src/database/models.py`
+
+```python
+from datetime import date
+
+from sqlalchemy import Date, Integer, String
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Patient(Base):
+    __tablename__ = "patients"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    patient_id: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        unique=True,
+    )
+
+    full_name: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    gender: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+    )
+
+    date_of_birth: Mapped[date] = mapped_column(
+        Date,
+        nullable=False,
+    )
+
+    phone_number: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+    )
+
+    district: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
+```
+
+Notice we're using proper SQL types instead of generic strings.
+
+---
+
+# Step 2: The Repository
+
+Create:
+
+`src/load/repository.py`
+
+```python
+from sqlalchemy.orm import Session
+
+from src.database.models import Patient
+
+
+class PatientRepository:
+    """Handles database operations for patients."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def save_all(self, patients: list[Patient]) -> None:
+        self.session.add_all(patients)
+```
+
+This class knows how to talk to the database.
+
+It knows nothing about CSV files or transformations.
+
+---
+
+# Step 3: Build the Loader
+
+`src/load/loader.py`
+
+```python
+from src.database.models import Patient
+from src.load.repository import PatientRepository
+
+
+class DataLoader:
+    """Loads validated data into PostgreSQL."""
+
+    def __init__(self, session):
+        self.repository = PatientRepository(session)
+
+    def load(self, dataframe):
+        patients = []
+
+        for row in dataframe.itertuples(index=False):
+            patients.append(
+                Patient(
+                    patient_id=row.patient_id,
+                    full_name=row.full_name,
+                    gender=row.gender,
+                    date_of_birth=row.date_of_birth.date(),
+                    phone_number=row.phone_number,
+                    district=row.district,
+                )
+            )
+
+        self.repository.save_all(patients)
+```
+
+---
+
+# Why `itertuples()`?
+
+Many beginners write:
+
+```python
+for _, row in dataframe.iterrows():
+```
+
+`iterrows()` is easy to read but slower.
+
+`itertuples()` is faster and preserves data types better.
+
+For ETL workloads, that's the preferred choice.
+
+---
+
+# Step 4: Database Transactions
+
+We never want this:
+
+```text
+1000 rows
+
+↓
+
+700 inserted
+
+↓
+
+Crash
+
+↓
+
+300 missing
+```
+
+That's inconsistent.
+
+Instead, use transactions.
+
+Update the loader:
+
+```python
+def load(self, dataframe):
+    try:
+        ...
+        self.repository.save_all(patients)
+        self.repository.session.commit()
+
+    except Exception:
+        self.repository.session.rollback()
+        raise
+```
+
+Now loading is atomic.
+
+Either:
+
+- everything loads
+
+or
+
+- nothing loads
+
+This is one of the most important database concepts.
+
+---
+
+# Step 5: Integrate into the Pipeline
+
+Add:
+
+```python
+from sqlalchemy.orm import Session
+
+from src.load.loader import DataLoader
+```
+
+In `ETLPipeline.__init__`:
+
+```python
+self.loader = DataLoader(session)
+```
+
+Then after validation:
+
+```python
+self.loader.load(dataframe)
+```
+
+Now our pipeline finally becomes:
+
+```text
+Extract
+      ↓
+Profile
+      ↓
+Standardize
+      ↓
+Clean
+      ↓
+Validate
+      ↓
+Load
+```
+
+A complete ETL workflow.
+
+---
+
+# Test
+
+Run:
+
+```bash
+python main.py
+```
+
+Then connect to PostgreSQL.
+
+```sql
+SELECT *
+FROM patients;
+```
+
+Expected:
+
+| patient_id | full_name   | gender | district |
+| ---------- | ----------- | ------ | -------- |
+| P001       | Alice Smith | Female | Gasabo   |
+| P002       | John Doe    | Male   | Kicukiro |
+
+Success.
+
+The warehouse now contains standardized, validated data.
+
+---
+
+# A Small Refactor
+
+There's one thing I don't like in the current loader:
+
+```python
+Patient(
+    ...
+)
+```
+
+is built directly inside the loop.
+
+As the model grows, this becomes harder to maintain.
+
+A cleaner approach is:
+
+```python
+class PatientMapper:
+    @staticmethod
+    def from_dataframe_row(row):
+        return Patient(...)
+```
+
+Then the loader simply does:
+
+```python
+patients = [
+    PatientMapper.from_dataframe_row(row)
+    for row in dataframe.itertuples(index=False)
+]
+```
+
+This separates mapping from persistence.
+
+We'll introduce this refactor later when we add more warehouse tables.
+
+---
+
+# Interview Corner
+
+A strong interview question here is:
+
+> "Why use transactions during the load stage?"
+
+A good answer:
+
+> "Transactions guarantee atomicity. If an error occurs while loading records, the entire transaction is rolled back, preventing partial data from entering the warehouse. This keeps analytical datasets consistent and avoids situations where reports are built from incomplete loads."
+
+---
+
+## 🚀 Before Sprint 18
+
+We now have a working ETL pipeline, but it still has one major weakness.
+
+If you run it twice with the same input, PostgreSQL will reject the duplicate `patient_id` values because of the unique constraint.
+
+In real ETL systems, pipelines are expected to be **idempotent**, meaning you can safely rerun the same job without creating duplicates or corrupting data.
+
+Our next sprint will implement incremental loading and upserts using PostgreSQL's conflict handling. That will move the project much closer to the kind of reliable, repeatable pipelines used in production environments.
+
+---
+
+<details>
+    <summary><b>session integration in ETLPipeline</b></summary>
+
+Excellent question. This is exactly the point where many tutorials skip important details.
+
+The short answer is:
+
+> `session` comes from SQLAlchemy's `Session` object, which is created from the database `engine`.
+
+Let's build it properly instead of taking shortcuts.
+
+---
+
+# First, understand the relationship
+
+Think of it like this:
+
+```text
+PostgreSQL Database
+        ▲
+        │
+      Engine
+        ▲
+        │
+   Session Factory
+        ▲
+        │
+     Session
+        ▲
+        │
+   PatientRepository
+        ▲
+        │
+    DataLoader
+        ▲
+        │
+   ETLPipeline
+```
+
+Each layer has one responsibility.
+
+- Engine → Connects to PostgreSQL.
+- Session Factory → Creates database sessions.
+- Session → Represents one conversation (transaction) with the database.
+- Repository → Executes database operations.
+- Loader → Uses the repository.
+- Pipeline → Uses the loader.
+
+---
+
+# Step 1: Update `connection.py`
+
+You probably already have something similar to this:
+
+```python
+from sqlalchemy import create_engine
+
+from src.config.settings import settings
+
+engine = create_engine(settings.database_url)
+```
+
+Now improve it.
+
+```python
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from src.config.settings import settings
+
+engine = create_engine(
+    settings.database_url,
+    echo=False,
+)
+
+SessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    autocommit=False,
+)
+```
+
+Now we have two things:
+
+- `engine`
+- `SessionLocal`
+
+Notice:
+
+`SessionLocal` is **not** a session.
+
+It is a factory that creates sessions.
+
+---
+
+# Step 2: Create a session
+
+Whenever you need to talk to the database:
+
+```python
+from src.database.connection import SessionLocal
+
+session = SessionLocal()
+```
+
+Now you have:
+
+```text
+Session
+```
+
+which can:
+
+- insert
+- update
+- delete
+- commit
+- rollback
+
+---
+
+# Step 3: Update `ETLPipeline`
+
+Instead of passing a session into the constructor, I recommend letting the pipeline create its own session for now.
+
+```python
+from src.database.connection import SessionLocal
+from src.load.loader import DataLoader
+
+class ETLPipeline:
+
+    def __init__(self):
+        self.session = SessionLocal()
+
+        self.loader = DataLoader(self.session)
+```
+
+Now everything works.
+
+---
+
+# Step 4: Close the session
+
+This is something beginners often forget.
+
+Database sessions should always be closed.
+
+Instead of:
+
+```python
+def run(...):
+    ...
+```
+
+do this:
+
+```python
+def run(self, source):
+    try:
+        ...
+        self.loader.load(dataframe)
+
+    finally:
+        self.session.close()
+```
+
+Now the connection is released even if something fails.
+
+---
+
+# Even Better Design (Recommended)
+
+While the above works, there's an even cleaner approach.
+
+The pipeline shouldn't own a database session for its entire lifetime.
+
+It only needs one while it's running.
+
+Instead:
+
+```python
+class ETLPipeline:
+
+    def run(self, source):
+
+        session = SessionLocal()
+
+        try:
+
+            loader = DataLoader(session)
+
+            ...
+
+            loader.load(dataframe)
+
+        finally:
+
+            session.close()
+```
+
+This is called **short-lived sessions**.
+
+It's the approach most production applications use.
+
+---
+
+# Why not create the session inside `DataLoader`?
+
+Some people write:
+
+```python
+class DataLoader:
+
+    def __init__(self):
+
+        self.session = SessionLocal()
+```
+
+I don't recommend this.
+
+Why?
+
+Because now `DataLoader` decides how to connect to the database.
+
+That makes testing much harder.
+
+Passing the session into the loader is called **dependency injection**.
+
+It has several benefits:
+
+- Easier to test.
+- Easier to mock.
+- Easier to reuse.
+- Easier to replace the database later.
+
+Interviewers love hearing "dependency injection."
+
+---
+
+# What We'll Do Later
+
+This is still not the final architecture.
+
+Once we introduce Airflow, the workflow becomes:
+
+```text
+Airflow DAG
+      │
+      ▼
+ETLPipeline
+      │
+      ▼
+SessionLocal()
+      │
+      ▼
+DataLoader
+      │
+      ▼
+Repository
+      │
+      ▼
+PostgreSQL
+```
+
+The session is created at the beginning of the ETL run and closed at the end.
+
+That's exactly how production ETL jobs work.
+
+## One thing I'd change from the previous sprint
+
+I wouldn't inject `session` into `ETLPipeline.__init__()` at all. Instead, I'd create it inside `run()` using a context manager:
+
+```python
+from src.database.connection import SessionLocal
+
+def run(self, source: Path):
+    with SessionLocal() as session:
+        loader = DataLoader(session)
+
+        # extract
+        # transform
+        # validate
+        # load
+```
+
+This is cleaner because:
+
+- A session exists only for the duration of one ETL run.
+- It closes automatically.
+- Every pipeline execution gets a fresh transaction.
+- You avoid keeping idle database connections open.
+
+This is the pattern I recommend we adopt before we continue, because it's much closer to how production SQLAlchemy applications are written.
+
+</details>
+
+</details>
+
+<br/><hr/><br/>

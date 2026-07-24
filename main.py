@@ -1,9 +1,13 @@
 from pathlib import Path
 
+from src.database.init_db import create_database
 from src.pipeline.etl_pipeline import ETLPipeline
 
 
 def main():
+    # Create tables first
+    create_database()
+    
     pipeline = ETLPipeline()
 
     dataframe = pipeline.run(
