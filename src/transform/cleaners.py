@@ -29,3 +29,18 @@ class DataCleaner:
         )
 
         return dataframe
+    
+    def clean_date_of_birth(
+        self,
+        dataframe: pd.DataFrame,
+    ) -> pd.DataFrame:
+        dataframe = dataframe.copy()
+
+        dataframe["date_of_birth"] = pd.to_datetime(
+            dataframe["date_of_birth"],
+            format="mixed",
+            errors="coerce",
+            dayfirst=True,
+        )
+
+        return dataframe

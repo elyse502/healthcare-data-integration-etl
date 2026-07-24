@@ -26,7 +26,10 @@ class ETLPipeline:
             dataframe,
             source_system=source_system,
         )
+        
         dataframe = self.cleaner.clean_gender(dataframe)
+
+        dataframe = self.cleaner.clean_date_of_birth(dataframe)
 
         print("\nStandardized columns:")
         print(dataframe.columns.tolist())

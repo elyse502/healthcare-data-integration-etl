@@ -5124,3 +5124,376 @@ Before data reaches the warehouse, all of these need to become a single ISO 8601
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-13</b></summary>
+
+Perfect. This is one of the most important ETL transformations you'll ever learn.
+
+I've worked with systems where **more than half of the ETL bugs were related to dates**.
+
+So we're going to treat this like a real business requirement.
+
+---
+
+# Sprint 13: Business Requirement #3
+
+## User Story
+
+> As a data analyst, I want all dates of birth stored in one standard format so reports, filtering, and age calculations are accurate.
+
+---
+
+# The Problem
+
+Our hospitals send:
+
+Hospital A
+
+```text
+1999-01-15
+```
+
+Hospital B
+
+```text
+15/01/1999
+```
+
+Hospital C
+
+```text
+January 15, 1999
+```
+
+Some records might even contain:
+
+```text
+1999/15/01
+```
+
+or
+
+```text
+unknown
+```
+
+or
+
+```text
+15-15-1999
+```
+
+Imagine running:
+
+```sql
+WHERE date_of_birth > '2000-01-01'
+```
+
+If some dates are strings and others use different formats, your query becomes unreliable.
+
+Our warehouse needs exactly one representation.
+
+---
+
+# First Engineering Decision
+
+Should we store dates as strings?
+
+No.
+
+This is one of the biggest beginner mistakes.
+
+Instead of:
+
+```text
+1999-01-15
+```
+
+as text,
+
+we want a real date type.
+
+Why?
+
+Because databases understand dates.
+
+Then SQL supports things like:
+
+```sql
+AGE(CURRENT_DATE, date_of_birth)
+```
+
+or
+
+```sql
+EXTRACT(YEAR FROM date_of_birth)
+```
+
+without extra conversion.
+
+---
+
+# Designing the Cleaner
+
+Our `DataCleaner` already exists.
+
+We'll extend it instead of creating another class.
+
+Why?
+
+Because we're still cleaning values.
+
+Column names belong in the Standardizer.
+
+Column values belong in the Cleaner.
+
+---
+
+# Step 1: Add `clean_date_of_birth()`
+
+Inside `cleaners.py`:
+
+```python
+def clean_date_of_birth(
+    self,
+    dataframe: pd.DataFrame,
+) -> pd.DataFrame:
+    dataframe = dataframe.copy()
+
+    dataframe["date_of_birth"] = pd.to_datetime(
+        dataframe["date_of_birth"],
+        errors="coerce",
+        dayfirst=True,
+    )
+
+    return dataframe
+```
+
+Very small.
+
+Very powerful.
+
+---
+
+# Let's understand every argument.
+
+## `pd.to_datetime()`
+
+This is Pandas' built-in parser.
+
+It understands many common formats automatically.
+
+---
+
+## `errors="coerce"`
+
+This is extremely important.
+
+Suppose the value is:
+
+```text
+banana
+```
+
+Without:
+
+```python
+errors="coerce"
+```
+
+your ETL job crashes.
+
+With it:
+
+```text
+NaT
+```
+
+is produced.
+
+`NaT`
+
+means
+
+> Not a Time
+
+It's the datetime equivalent of `NaN`.
+
+Now the pipeline continues running.
+
+Later, the Validation layer will decide whether missing dates are acceptable.
+
+Notice the separation of responsibilities:
+
+- Transform → Parse the value.
+- Validate → Decide if it's valid.
+
+---
+
+## `dayfirst=True`
+
+Why?
+
+Hospital B uses:
+
+```text
+15/01/1999
+```
+
+Without `dayfirst=True`, Pandas might interpret:
+
+```text
+04/05/2025
+```
+
+as:
+
+- April 5th
+
+instead of
+
+- 4 May
+
+This is one of the most common ETL bugs worldwide.
+
+---
+
+# Step 2: Update the Pipeline
+
+After cleaning gender:
+
+```python
+dataframe = self.cleaner.clean_gender(dataframe)
+
+dataframe = self.cleaner.clean_date_of_birth(dataframe)
+```
+
+Now the pipeline becomes:
+
+```text
+Extract
+     ↓
+Profile
+     ↓
+Standardize Columns
+     ↓
+Clean Gender
+     ↓
+Normalize Dates
+     ↓
+Return DataFrame
+```
+
+---
+
+# Step 3: Test
+
+Before:
+
+| date_of_birth    |
+| ---------------- |
+| 1999-01-15       |
+| 15/01/1999       |
+| January 15, 1999 |
+| invalid          |
+
+After:
+
+| date_of_birth |
+| ------------- |
+| 1999-01-15    |
+| 1999-01-15    |
+| 1999-01-15    |
+| NaT           |
+
+Notice something.
+
+We haven't rejected the invalid record.
+
+That's intentional.
+
+Cleaning and validation are different stages.
+
+---
+
+# Let's Verify the Type
+
+Run:
+
+```python
+print(dataframe.dtypes)
+```
+
+Expected:
+
+```text
+patient_id                object
+full_name                 object
+gender                    object
+date_of_birth     datetime64[ns]
+phone_number              object
+district                  object
+```
+
+This is much better than storing dates as plain strings.
+
+---
+
+# Why Not Convert Back to a String?
+
+Some tutorials do this:
+
+```python
+.strftime("%Y-%m-%d")
+```
+
+I wouldn't.
+
+Why?
+
+Because once you convert back to a string, you lose the advantages of a true datetime type.
+
+We'll keep it as a datetime in Pandas.
+
+When we load into PostgreSQL, SQLAlchemy will map it to a `DATE` column.
+
+That's exactly what we want.
+
+---
+
+# Interview Corner
+
+A common question is:
+
+> "Why did you use `errors='coerce'` instead of raising an exception?"
+
+A strong answer:
+
+> "ETL pipelines should process as much valid data as possible. Invalid date values are converted to `NaT` so the pipeline continues running. The Validation layer then identifies and reports those records according to business rules, rather than failing the entire job because of a few bad rows."
+
+That answer demonstrates a key ETL principle: resilient pipelines.
+
+---
+
+# Before Sprint 14
+
+We're about to address another issue you've already encountered naturally:
+
+```text
+0788123456
+```
+
+became
+
+```text
+788123456
+```
+
+because Pandas treated the phone number as an integer.
+
+This is an excellent real-world example of why ETL engineers care about data types during extraction. In the next sprint, we'll redesign our extractors to preserve business identifiers such as phone numbers by explicitly controlling column types. You'll learn why identifiers should almost never be stored as numeric types and how to make your extraction layer smarter without moving business logic into it. This change will also improve the quality of every downstream transformation.
+
+</details>
+
+<br/><hr/><br/>
