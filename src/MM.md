@@ -7905,3 +7905,1630 @@ This maps directly to the job requirement around:
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-19</b></summary>
+
+Excellent. This is where your project starts looking like something a company would deploy.
+
+Right now, our pipeline either succeeds or fails, but after it finishes we don't know:
+
+- How long it took.
+- How many records were processed.
+- How many records failed validation.
+- Which file was processed.
+- Whether the job succeeded or failed.
+- Why it failed.
+
+Every production ETL system answers these questions.
+
+This is called **observability**.
+
+---
+
+# Sprint 19: Logging, Monitoring, and ETL Run Tracking
+
+## Business Requirement
+
+> As an operations engineer, I want every ETL execution recorded so failures can be investigated and pipeline performance monitored.
+
+This requirement aligns closely with the job description you shared:
+
+- Monitor system health.
+- Troubleshoot failures.
+- Maintain operational reliability.
+- Produce technical documentation.
+
+---
+
+# First Principle
+
+Don't use `print()`.
+
+Many beginners do:
+
+```python
+print("Extracting...")
+print("Loading...")
+print("Done!")
+```
+
+That works while learning.
+
+It doesn't work in production.
+
+Instead we use Python's built-in `logging` module.
+
+---
+
+# What Should We Log?
+
+Every ETL execution should answer:
+
+```text
+When did it start?
+
+Which file was processed?
+
+How many rows were extracted?
+
+How many passed validation?
+
+How many failed validation?
+
+Did loading succeed?
+
+How long did it take?
+
+If it failed, why?
+```
+
+---
+
+# Step 1: Create a Logger
+
+Project structure:
+
+```text
+src/
+├── logging/
+│   ├── __init__.py
+│   └── logger.py
+```
+
+`logger.py`
+
+```python
+import logging
+from pathlib import Path
+
+LOG_DIR = Path("logs")
+LOG_DIR.mkdir(exist_ok=True)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s",
+    handlers=[
+        logging.FileHandler(LOG_DIR / "etl.log"),
+        logging.StreamHandler(),
+    ],
+)
+
+logger = logging.getLogger("etl")
+```
+
+Now instead of:
+
+```python
+print("Loading data...")
+```
+
+you write:
+
+```python
+logger.info("Loading data...")
+```
+
+---
+
+# Step 2: Add Logging to the Pipeline
+
+Example:
+
+```python
+logger.info("Starting ETL pipeline")
+
+logger.info("Extracting data")
+
+logger.info("Standardizing columns")
+
+logger.info("Cleaning data")
+
+logger.info("Running validation")
+
+logger.info("Loading into PostgreSQL")
+
+logger.info("Pipeline completed successfully")
+```
+
+If something fails:
+
+```python
+logger.exception("Pipeline failed")
+```
+
+Notice the use of `exception()`.
+
+It automatically includes the full traceback.
+
+---
+
+# Step 3: Measure Execution Time
+
+Python provides a high-resolution timer.
+
+```python
+from time import perf_counter
+```
+
+At the beginning of `run()`:
+
+```python
+start_time = perf_counter()
+```
+
+At the end:
+
+```python
+duration = perf_counter() - start_time
+
+logger.info(
+    "Pipeline completed in %.2f seconds",
+    duration,
+)
+```
+
+Output:
+
+```text
+Pipeline completed in 1.43 seconds
+```
+
+Now we know performance.
+
+---
+
+# Step 4: Create an ETL Job Model
+
+This is one of the features that makes the project stand out.
+
+Create another ORM model.
+
+```python
+class ETLJob(Base):
+    __tablename__ = "etl_jobs"
+
+    id = mapped_column(Integer, primary_key=True)
+
+    source_system = mapped_column(String(100))
+
+    source_file = mapped_column(String(255))
+
+    started_at = mapped_column(DateTime)
+
+    finished_at = mapped_column(DateTime)
+
+    status = mapped_column(String(20))
+
+    records_processed = mapped_column(Integer)
+
+    records_loaded = mapped_column(Integer)
+
+    records_failed = mapped_column(Integer)
+
+    execution_time_seconds = mapped_column(Float)
+
+    error_message = mapped_column(Text, nullable=True)
+```
+
+Notice something.
+
+This table has nothing to do with patients.
+
+It tracks ETL executions.
+
+---
+
+# Step 5: Save Every Pipeline Run
+
+Before extraction:
+
+```python
+job = ETLJob(
+    source_system=source_system,
+    source_file=str(source),
+    started_at=datetime.utcnow(),
+    status="RUNNING",
+)
+```
+
+After loading:
+
+```python
+job.finished_at = datetime.utcnow()
+
+job.status = "SUCCESS"
+
+job.records_processed = len(dataframe)
+
+job.records_loaded = len(dataframe)
+
+job.records_failed = 0
+
+job.execution_time_seconds = duration
+```
+
+If something fails:
+
+```python
+job.status = "FAILED"
+
+job.error_message = str(error)
+```
+
+Then commit.
+
+---
+
+# Example
+
+Suppose you run the pipeline.
+
+The `etl_jobs` table becomes:
+
+| id  | source     | status  | processed | loaded | failed | duration |
+| --- | ---------- | ------- | --------: | -----: | -----: | -------: |
+| 1   | hospital_a | SUCCESS |       250 |    250 |      0 |     1.82 |
+
+Second run:
+
+| id  | source     | status  | processed | loaded | failed | duration |
+| --- | ---------- | ------- | --------: | -----: | -----: | -------: |
+| 2   | hospital_b | SUCCESS |       180 |    179 |      1 |     1.34 |
+
+Third run:
+
+| id  | source     | status | processed | loaded | failed | duration |
+| --- | ---------- | ------ | --------: | -----: | -----: | -------: |
+| 3   | hospital_c | FAILED |         0 |      0 |      0 |     0.18 |
+
+Now operations has history.
+
+---
+
+# Step 6: Improve Validation
+
+Currently we return:
+
+```python
+{
+    "missing_patient_ids": 2,
+    "invalid_dates": 3,
+}
+```
+
+Let's make it richer.
+
+Create a dataclass.
+
+```python
+from dataclasses import dataclass
+
+@dataclass
+class ValidationSummary:
+    total_records: int
+    valid_records: int
+    invalid_records: int
+    errors: dict[str, int]
+```
+
+Instead of returning a dictionary, the validator returns:
+
+```python
+ValidationSummary(
+    total_records=250,
+    valid_records=247,
+    invalid_records=3,
+    errors={
+        "missing_patient_ids": 1,
+        "invalid_dates": 2,
+    },
+)
+```
+
+This is much easier to extend later.
+
+---
+
+# Interview Question
+
+An interviewer asks:
+
+> "Why keep an ETL job history table if log files already exist?"
+
+A strong answer:
+
+> "Logs are useful for debugging individual events, while a job history table provides structured operational metrics such as execution time, processed records, success rate, and failure counts. This enables dashboards, trend analysis, SLA monitoring, and automated alerting without parsing log files."
+
+---
+
+# Where We Are Now
+
+At this point, your project includes:
+
+- ✅ Modular extractors for CSV, Excel, and JSON.
+- ✅ Schema standardization.
+- ✅ Business value cleaning.
+- ✅ Data profiling.
+- ✅ Validation framework.
+- ✅ PostgreSQL loading with transactions.
+- ✅ Idempotent upserts.
+- ✅ Unit tests.
+- ✅ Structured logging.
+- ✅ ETL execution tracking.
+
+This is already a strong portfolio project.
+
+---
+
+## Next Sprint
+
+The next feature is one you'll almost certainly be asked about in an ETL interview:
+
+**Incremental ETL using watermarks.**
+
+Right now, every run reads every record, even if only one record changed. We'll redesign the pipeline to process only new or updated records using a watermark such as `last_modified`. This introduces concepts like full loads versus incremental loads, checkpoint storage, and change detection, which are widely used in production data engineering systems and tools like Airflow, Azure Data Factory, and Informatica.
+
+---
+
+<details>
+
+<summary><b>Full Guidance</b></summary>
+
+I like that suggestion. From this point onward, we'll treat this like we're pair programming. Every sprint will include:
+
+1. What we're building.
+2. Why we're building it.
+3. Which files to create.
+4. Which files to modify.
+5. Exactly what code to replace.
+6. The complete code after the change when a file changes significantly.
+7. How to test.
+8. The commit message.
+9. Common interview questions.
+
+That will make the project much easier to follow.
+
+---
+
+# Sprint 19: Logging and ETL Job Monitoring
+
+## Business Requirement
+
+Imagine your pipeline is scheduled to run every night at 2:00 AM using Airflow.
+
+At 8:00 AM, someone says:
+
+> "Yesterday's data didn't arrive."
+
+Without logging, all you know is:
+
+```text
+python main.py
+```
+
+You have no idea:
+
+- Did extraction fail?
+- Which file failed?
+- How many records were extracted?
+- Did loading fail?
+- How long did it take?
+
+A production ETL pipeline always answers those questions.
+
+---
+
+# What We'll Build
+
+By the end of this sprint, every pipeline execution will produce logs like:
+
+```text
+2026-07-25 10:02:01 INFO  Starting ETL pipeline
+2026-07-25 10:02:01 INFO  Reading data/raw/hospital_a/patients.csv
+2026-07-25 10:02:01 INFO  Extracted 200 records
+2026-07-25 10:02:02 INFO  Standardized columns
+2026-07-25 10:02:02 INFO  Cleaned gender values
+2026-07-25 10:02:02 INFO  Normalized dates
+2026-07-25 10:02:02 INFO  Validation completed
+2026-07-25 10:02:03 INFO  Loaded 198 records
+2026-07-25 10:02:03 INFO  Pipeline completed successfully
+```
+
+If something fails:
+
+```text
+2026-07-25 10:02:03 ERROR Database connection lost
+```
+
+Exactly what real companies expect.
+
+---
+
+# Step 1: Create a Logging Package
+
+Create a new directory.
+
+```
+src/
+    logging/
+        __init__.py
+        logger.py
+```
+
+---
+
+# Step 2: Create `logger.py`
+
+File:
+
+```
+src/logging/logger.py
+```
+
+Add:
+
+```python
+import logging
+from pathlib import Path
+
+LOG_DIRECTORY = Path("logs")
+LOG_DIRECTORY.mkdir(exist_ok=True)
+
+LOG_FILE = LOG_DIRECTORY / "etl.log"
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s",
+    handlers=[
+        logging.FileHandler(LOG_FILE),
+        logging.StreamHandler(),
+    ],
+)
+
+logger = logging.getLogger("etl_pipeline")
+```
+
+This creates:
+
+```
+logs/
+    etl.log
+```
+
+Every run appends to that file.
+
+---
+
+# Step 3: Refactor `etl_pipeline.py`
+
+Open:
+
+```
+src/pipeline/etl_pipeline.py
+```
+
+At the top, add:
+
+```python
+from src.logging.logger import logger
+```
+
+---
+
+## Find
+
+Inside `run()` you'll probably have something similar to:
+
+```python
+dataframe = extractor.extract(source)
+```
+
+Replace it with:
+
+```python
+logger.info("Starting extraction")
+
+dataframe = extractor.extract(source)
+
+logger.info(
+    "Extracted %s records",
+    len(dataframe),
+)
+```
+
+---
+
+## Find
+
+```python
+dataframe = self.standardizer.standardize(
+    dataframe,
+    source_system,
+)
+```
+
+Replace with:
+
+```python
+logger.info("Standardizing columns")
+
+dataframe = self.standardizer.standardize(
+    dataframe,
+    source_system,
+)
+```
+
+---
+
+## Find
+
+```python
+dataframe = self.cleaner.clean_gender(dataframe)
+```
+
+Replace with:
+
+```python
+logger.info("Cleaning gender values")
+
+dataframe = self.cleaner.clean_gender(dataframe)
+```
+
+---
+
+## Find
+
+```python
+dataframe = self.cleaner.clean_date_of_birth(dataframe)
+```
+
+Replace with:
+
+```python
+logger.info("Normalizing dates")
+
+dataframe = self.cleaner.clean_date_of_birth(dataframe)
+```
+
+---
+
+## Find
+
+```python
+validation_results = self.validator.validate(dataframe)
+```
+
+Replace with:
+
+```python
+logger.info("Running validation")
+
+validation_results = self.validator.validate(dataframe)
+```
+
+---
+
+## Find
+
+```python
+loader.load(dataframe)
+```
+
+Replace with:
+
+```python
+logger.info("Loading records")
+
+loader.load(dataframe)
+
+logger.info("Load completed")
+```
+
+---
+
+## At the beginning of `run()`
+
+Add:
+
+```python
+logger.info("=" * 60)
+logger.info("Starting ETL Pipeline")
+```
+
+---
+
+## At the end of `run()`
+
+Add:
+
+```python
+logger.info("Pipeline completed successfully")
+```
+
+---
+
+# Step 4: Handle Exceptions
+
+Find:
+
+```python
+with SessionLocal() as session:
+```
+
+Replace the entire block with:
+
+```python
+try:
+
+    with SessionLocal() as session:
+
+        loader = DataLoader(session)
+
+        logger.info("Loading records")
+
+        loader.load(dataframe)
+
+except Exception:
+
+    logger.exception("Pipeline execution failed")
+
+    raise
+```
+
+Why `logger.exception()`?
+
+Because it prints:
+
+- the error
+- the traceback
+- where it happened
+
+Very useful for debugging.
+
+---
+
+# Step 5: Test
+
+Run:
+
+```bash
+python main.py
+```
+
+Now look inside:
+
+```
+logs/
+    etl.log
+```
+
+You should see something similar to:
+
+```
+2026-07-25 14:05:12 INFO Starting ETL Pipeline
+2026-07-25 14:05:12 INFO Starting extraction
+2026-07-25 14:05:12 INFO Extracted 2 records
+2026-07-25 14:05:12 INFO Standardizing columns
+2026-07-25 14:05:12 INFO Cleaning gender values
+2026-07-25 14:05:12 INFO Normalizing dates
+2026-07-25 14:05:12 INFO Running validation
+2026-07-25 14:05:12 INFO Loading records
+2026-07-25 14:05:12 INFO Load completed
+2026-07-25 14:05:12 INFO Pipeline completed successfully
+```
+
+---
+
+# Why Logging Matters
+
+Suppose tomorrow the Ministry of Health sends a corrupted Excel file.
+
+Without logs:
+
+```
+Pipeline failed.
+```
+
+That's all you know.
+
+With logs:
+
+```
+Reading hospital_b/patients.xlsx
+Validation started
+ERROR:
+Missing required worksheet Patients
+```
+
+Now you know exactly where to look.
+
+---
+
+# One Improvement
+
+Our logs tell us what happened, but not how long each stage took.
+
+A production ETL engineer usually wants metrics like:
+
+```
+Extraction : 0.42 s
+Transformation : 1.16 s
+Validation : 0.08 s
+Loading : 0.65 s
+
+Total : 2.31 s
+```
+
+We'll build that next.
+
+---
+
+# Interview Question
+
+An interviewer asks:
+
+> "Why is logging important in ETL pipelines?"
+
+A strong answer:
+
+> "ETL jobs often run unattended through schedulers such as Airflow or cron. Structured logging provides visibility into each stage of the pipeline, making it easier to troubleshoot failures, measure processing progress, and audit pipeline executions without manually reproducing issues."
+
+---
+
+## Sprint 20 Preview
+
+The next sprint will introduce **execution metrics and ETL job history**, which is a feature you'll find in tools like Airflow, Informatica, Talend, and Azure Data Factory.
+
+We'll record:
+
+- Job ID.
+- Start time.
+- End time.
+- Duration.
+- Source file.
+- Number of extracted records.
+- Number of loaded records.
+- Number of failed records.
+- Job status (SUCCESS or FAILED).
+
+This will make your project look much closer to a production ETL system used in healthcare and enterprise environments.
+
+---
+
+<details>
+    <summary><b>Refactoring Logs Report</b></summary>
+
+This is excellent. I'm glad you shared your implementation before moving forward because there are a few things I would change. These aren't just style preferences. They're the kinds of improvements a senior engineer would suggest during a code review.
+
+Overall, I'd rate your current implementation as:
+
+- Architecture: 8.5/10
+- Readability: 9/10
+- Separation of concerns: 8.5/10
+- Production readiness: 7.5/10
+
+Let's review it together.
+
+---
+
+# Issue 1: This is the biggest issue
+
+You currently have this:
+
+```python
+class ETLPipeline:
+    ...
+
+    logger.info("=" * 60)
+    logger.info("Starting ETL Pipeline")
+```
+
+and at the bottom:
+
+```python
+logger.info("Pipeline completed successfully")
+```
+
+These lines are inside the class body, not inside a method.
+
+That means they execute as soon as Python imports the module.
+
+That's exactly why your output begins with:
+
+```text
+2026-07-25 11:20:01 | INFO | ============================================================
+2026-07-25 11:20:01 | INFO | Starting ETL Pipeline
+2026-07-25 11:20:01 | INFO | Pipeline completed successfully
+```
+
+before extraction even starts.
+
+The pipeline hasn't run yet.
+
+Python is simply executing the class definition.
+
+This is a common mistake when learning Python.
+
+---
+
+## Fix
+
+Remove these completely from the class body.
+
+```python
+logger.info("=" * 60)
+logger.info("Starting ETL Pipeline")
+```
+
+Remove this too:
+
+```python
+logger.info("Pipeline completed successfully")
+```
+
+---
+
+Inside `run()` place them here:
+
+```python
+def run(self, source: Path, source_system: str):
+
+    logger.info("=" * 60)
+    logger.info("Starting ETL Pipeline")
+
+    ...
+```
+
+Then at the very end:
+
+```python
+logger.info("Pipeline completed successfully")
+
+return dataframe
+```
+
+Now they'll execute only when the pipeline runs.
+
+---
+
+# Issue 2: The `try` block is too small
+
+Currently:
+
+```python
+try:
+    with SessionLocal() as session:
+        ...
+except Exception:
+```
+
+This only catches database errors.
+
+Suppose tomorrow this fails:
+
+```python
+extractor.extract(source)
+```
+
+The exception won't be logged.
+
+Or:
+
+```python
+self.cleaner.clean_gender(...)
+```
+
+fails.
+
+Again, no logging.
+
+A production ETL job should log failures from every stage.
+
+---
+
+## Better approach
+
+Wrap the entire pipeline.
+
+```python
+def run(...):
+
+    logger.info("=" * 60)
+    logger.info("Starting ETL Pipeline")
+
+    try:
+
+        ...
+
+        with SessionLocal() as session:
+
+            loader = DataLoader(session)
+
+            loader.load(dataframe)
+
+        logger.info("Pipeline completed successfully")
+
+        return dataframe
+
+    except Exception:
+
+        logger.exception("Pipeline execution failed")
+
+        raise
+```
+
+This way every failure is captured.
+
+---
+
+# Issue 3: Validation Report uses `print()`
+
+Right now:
+
+```python
+ValidationReport.print(validation_results)
+```
+
+prints directly.
+
+Example:
+
+```text
+Validation Report
+...
+```
+
+But it never goes into your log file.
+
+Imagine the ETL runs on a server.
+
+Nobody is watching the console.
+
+The validation report disappears forever.
+
+---
+
+I'd change `ValidationReport`.
+
+Instead of:
+
+```python
+print(...)
+```
+
+I'd inject the logger.
+
+Example:
+
+```python
+logger.info("Validation Report")
+
+for rule, count in results.items():
+    logger.info("%s: %s", rule, count)
+```
+
+Now both terminal and log file contain the report.
+
+No duplicated code.
+
+---
+
+# Issue 4: `print(profile)`
+
+Same issue.
+
+Today:
+
+```python
+print(profile)
+```
+
+Instead:
+
+```python
+logger.info("Dataset Profile: %s", profile)
+```
+
+Now profiling becomes part of the ETL history.
+
+---
+
+# Issue 5: Preview shouldn't live inside the pipeline
+
+Currently your output ends with
+
+```text
+Preview:
+...
+```
+
+That's okay while learning.
+
+But imagine processing:
+
+5 million records.
+
+Should the ETL pipeline print a preview?
+
+No.
+
+The pipeline's job is:
+
+```text
+Extract
+
+Transform
+
+Validate
+
+Load
+```
+
+Displaying data is a UI concern.
+
+I'd move this to `main.py`.
+
+For example:
+
+```python
+pipeline = ETLPipeline()
+
+dataframe = pipeline.run(...)
+
+print("\nPreview:")
+
+print(dataframe.head())
+```
+
+Now the pipeline is reusable.
+
+---
+
+# Issue 6: Logging level
+
+Everything currently uses:
+
+```python
+logger.info(...)
+```
+
+Eventually we'll introduce:
+
+```python
+logger.debug(...)
+logger.info(...)
+logger.warning(...)
+logger.error(...)
+```
+
+For example:
+
+Successful extraction:
+
+```python
+logger.info(...)
+```
+
+Missing values detected:
+
+```python
+logger.warning(...)
+```
+
+Database disconnected:
+
+```python
+logger.error(...)
+```
+
+Exception:
+
+```python
+logger.exception(...)
+```
+
+That gives operations teams much more useful information.
+
+---
+
+# Issue 7: Hardcoded Success
+
+Right now:
+
+```python
+logger.info("Pipeline completed successfully")
+```
+
+doesn't tell us anything useful.
+
+I'd prefer:
+
+```python
+logger.info(
+    "Pipeline completed successfully. Loaded %s records.",
+    len(dataframe),
+)
+```
+
+Even better:
+
+```python
+logger.info(
+    "Pipeline completed successfully. Extracted=%s Loaded=%s",
+    extracted_records,
+    loaded_records,
+)
+```
+
+We'll build this in the next sprint.
+
+---
+
+# Overall Architecture
+
+I would aim for something like this:
+
+```text
+run()
+
+│
+├── logger.info(Start)
+│
+├── try
+│     │
+│     ├── extract()
+│     ├── profile()
+│     ├── standardize()
+│     ├── clean()
+│     ├── validate()
+│     ├── with SessionLocal()
+│     │      └── load()
+│     │
+│     └── logger.info(Success)
+│
+└── except
+      └── logger.exception(...)
+```
+
+This keeps the control flow very clear.
+
+---
+
+# One More Suggestion
+
+Before we implement execution timing, I'd like to make one small architectural improvement that will pay off throughout the rest of the project.
+
+Right now, `run()` performs every ETL stage inline:
+
+```python
+extract
+profile
+standardize
+clean
+validate
+load
+```
+
+As we add metrics, retry logic, notifications, and scheduling hooks, `run()` will become very long.
+
+I'd refactor it into small private methods:
+
+```python
+_extract()
+_transform()
+_validate()
+_load()
+```
+
+Then `run()` becomes a high-level orchestration method:
+
+```python
+def run(self, source: Path, source_system: str):
+    logger.info("=" * 60)
+    logger.info("Starting ETL Pipeline")
+
+    try:
+        dataframe = self._extract(source)
+        dataframe = self._transform(dataframe, source_system)
+        self._validate(dataframe)
+        self._load(dataframe)
+
+        logger.info("Pipeline completed successfully")
+
+        return dataframe
+
+    except Exception:
+        logger.exception("Pipeline execution failed")
+        raise
+```
+
+This isn't about making the code shorter. It's about making each method responsible for one stage of the pipeline. When we add timing metrics in the next sprint, measuring the duration of each stage becomes straightforward, and each method is much easier to test independently. This is a pattern you'll see in many production ETL frameworks.
+
+---
+
+<details>
+    <summary><b>Follow up</b></summary>
+
+This is much better. I'd say you've gone from **7.5/10** to about **9.2/10** in terms of architecture. The responsibilities are becoming much clearer, and it's starting to resemble the structure of a real ETL application.
+
+There are still a few improvements I'd make before we continue.
+
+---
+
+# ✅ 1. `ValidationReport.print()` works, but I'd rename it
+
+Current:
+
+```python
+class ValidationReport:
+    @staticmethod
+    def print(results: dict) -> None:
+        logger.info("Validation Report")
+        for rule, count in results.items():
+            logger.info("%s: %s", rule, count)
+```
+
+The implementation is fine.
+
+The method name is what I'd change.
+
+The method no longer prints anything.
+
+It logs.
+
+So instead of:
+
+```python
+ValidationReport.print(validation_results)
+```
+
+I'd prefer:
+
+```python
+ValidationReport.log(validation_results)
+```
+
+or even
+
+```python
+ValidationReport.write(validation_results)
+```
+
+I would choose:
+
+```python
+class ValidationReport:
+
+    @staticmethod
+    def log(results: dict) -> None:
+        ...
+```
+
+Then:
+
+```python
+ValidationReport.log(validation_results)
+```
+
+Method names should describe what they do.
+
+---
+
+# ✅ 2. Excellent improvement
+
+This:
+
+```python
+logger.info("Dataset Profile: %s", profile)
+```
+
+is much better than
+
+```python
+print(profile)
+```
+
+Exactly the kind of change I'd expect during a code review.
+
+---
+
+# ⚠️ 3. One thing I would move
+
+Currently:
+
+```python
+extractor = ExtractorFactory.create(source)
+
+logger.info("Starting extraction")
+
+dataframe = extractor.extract(source)
+```
+
+I'd reverse the first two statements.
+
+```python
+logger.info("Starting extraction")
+
+extractor = ExtractorFactory.create(source)
+
+dataframe = extractor.extract(source)
+```
+
+Why?
+
+Because the log now truly marks the beginning of the extraction stage.
+
+It's a tiny improvement, but it makes the logs easier to follow.
+
+---
+
+# ⚠️ 4. "Load completed"
+
+Right now you have:
+
+```python
+logger.info("Loading records")
+
+loader.load(dataframe)
+
+logger.info("Load completed")
+```
+
+I'd make it slightly richer.
+
+```python
+logger.info(
+    "Loaded %s records into PostgreSQL.",
+    len(dataframe),
+)
+```
+
+Now the logs become
+
+```text
+Loaded 250 records into PostgreSQL.
+```
+
+instead of
+
+```text
+Load completed.
+```
+
+Much more informative.
+
+---
+
+# ⚠️ 5. This message
+
+```python
+logger.info(
+    "Pipeline completed successfully. Loaded %s records.",
+    len(dataframe),
+)
+```
+
+I like it.
+
+Later we'll replace it with
+
+```text
+Pipeline completed successfully.
+
+Extracted: 250
+
+Loaded: 248
+
+Rejected: 2
+
+Duration: 2.17 s
+```
+
+but for now this is perfectly fine.
+
+---
+
+# ⚠️ 6. `main.py`
+
+Current:
+
+```python
+print("\nPreview:")
+print(dataframe.head())
+```
+
+This is okay while learning.
+
+I'd make one tiny improvement.
+
+```python
+if dataframe is not None:
+    print("\nPreview:")
+    print(dataframe.head())
+```
+
+Why?
+
+Imagine later we decide:
+
+```python
+except Exception:
+
+    logger.exception(...)
+
+    return None
+```
+
+`main.py` won't crash trying to call
+
+```python
+None.head()
+```
+
+It's a defensive programming habit.
+
+---
+
+# ⭐ 7. The biggest improvement I'd make
+
+This one is more architectural.
+
+Currently:
+
+```python
+ValidationReport.log(validation_results)
+
+with SessionLocal() as session:
+
+    loader.load(dataframe)
+```
+
+Think about this.
+
+Suppose validation finds
+
+```text
+invalid_dates: 25
+```
+
+Should we still load those records?
+
+Right now...
+
+Yes.
+
+That's not what production ETL normally does.
+
+A production pipeline usually decides
+
+```text
+Validation
+
+↓
+
+Valid rows
+
+↓
+
+Load
+```
+
+and
+
+```text
+Validation
+
+↓
+
+Invalid rows
+
+↓
+
+Rejected records
+```
+
+Notice something.
+
+Our validator currently returns only counts.
+
+It doesn't identify which rows are invalid.
+
+So even if we wanted to reject bad records...
+
+we can't.
+
+That's why I think our next architectural improvement shouldn't be timing.
+
+It should be improving the validation layer.
+
+Instead of
+
+```python
+{
+    "invalid_dates": 2,
+    ...
+}
+```
+
+I'd like it eventually to return something like
+
+```python
+ValidationResult(
+
+    valid_data=dataframe1,
+
+    invalid_data=dataframe2,
+
+    report={...}
+
+)
+```
+
+Then
+
+```python
+loader.load(result.valid_data)
+```
+
+This is exactly how enterprise ETL tools work.
+
+---
+
+# ⭐ My Only Requested Change Before We Continue
+
+There is only one thing I'd ask you to change before the next sprint.
+
+Rename this:
+
+```python
+ValidationReport.print(...)
+```
+
+to
+
+```python
+ValidationReport.log(...)
+```
+
+It better reflects what the method does, and it's the kind of naming improvement that keeps a codebase consistent as it grows.
+
+---
+
+## My Assessment
+
+At this point, if you showed me this repository during an interview, I'd say:
+
+> "This candidate understands ETL architecture. The project is modular, responsibilities are separated, the code uses SQLAlchemy correctly, logging is integrated, validation is isolated, and the pipeline is becoming production-oriented."
+
+That's already well above the level of most beginner ETL portfolio projects, which often consist of a single Python script with a few Pandas operations. The remaining work is less about fixing the architecture and more about adding production features like metrics, rejected-record handling, scheduling, configuration management, and observability. Those are the features that will make this repository stand out on your résumé.
+
+</details>
+
+</details>
+
+</details>
+
+</details>
+
+<br/><hr/><br/>

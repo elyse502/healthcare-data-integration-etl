@@ -1,8 +1,9 @@
+from src.logging.logger import logger
+
+
 class ValidationReport:
     @staticmethod
-    def print(results: dict) -> None:
-        print("\nValidation Report")
-        print("-" * 30)
-
+    def log(results: dict) -> None:
+        logger.info("Validation Report")
         for rule, count in results.items():
-            print(f"{rule}: {count}")
+            logger.info("%s: %s", rule, count)

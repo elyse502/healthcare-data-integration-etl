@@ -15,8 +15,9 @@ def main():
         source_system="hospital_a",
     )
 
-    print("\nPreview:")
-    print(dataframe.head())
+    if dataframe is not None:
+        print("\nPreview:")
+        print(dataframe.head())
 
 
 if __name__ == "__main__":
