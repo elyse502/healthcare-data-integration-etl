@@ -11000,3 +11000,566 @@ A solid answer:
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-23</b></summary>
+
+Excellent. Before adding another feature, I want to make one change to the architecture.
+
+This is exactly what would happen on a real engineering team.
+
+A senior engineer would probably stop us here and say:
+
+> "The features are good, but we're starting to duplicate infrastructure code. Let's clean that up before continuing."
+
+I completely agree.
+
+So this sprint is a **refactor sprint**.
+
+No new functionality.
+
+Much better architecture.
+
+---
+
+# Sprint 23: Introduce PipelineContext
+
+## Why?
+
+Right now our pipeline has several shared objects:
+
+```text
+StageTimer
+
+ETLRunTracker
+
+SessionLocal
+
+Logger
+```
+
+And we're creating some of them in multiple places.
+
+For example:
+
+```python
+with SessionLocal() as session:
+```
+
+appears more than once.
+
+If we later add:
+
+- retry support
+- rejected-record repository
+- audit tables
+- notifications
+- metrics exporter
+
+our `run()` method will start growing again.
+
+Instead, let's group everything that belongs to a single ETL execution into one object.
+
+This pattern is common in production systems.
+
+---
+
+# Target Architecture
+
+Instead of this:
+
+```text
+ETLPipeline
+
+├── StageTimer
+├── SessionLocal()
+├── ETLRunTracker
+├── DataLoader
+└── Repository
+```
+
+We'll have:
+
+```text
+ETLPipeline
+
+        │
+
+        ▼
+
+ PipelineContext
+
+        │
+
+ ├── session
+
+ ├── timer
+
+ ├── tracker
+
+ ├── run statistics
+
+ └── future shared resources
+```
+
+Notice how much cleaner this is.
+
+---
+
+# Step 1: Create the Context
+
+Create a new file:
+
+```text
+src/pipeline/context.py
+```
+
+Add:
+
+```python
+from dataclasses import dataclass, field
+
+from sqlalchemy.orm import Session
+
+from src.monitoring.run_tracker import ETLRunTracker
+from src.monitoring.timer import StageTimer
+
+
+@dataclass
+class PipelineContext:
+    """Shared resources for one ETL execution."""
+
+    session: Session
+
+    timer: StageTimer = field(default_factory=StageTimer)
+
+    tracker: ETLRunTracker = field(default_factory=ETLRunTracker)
+
+    extracted_records: int = 0
+
+    loaded_records: int = 0
+```
+
+Notice something.
+
+This object represents one ETL execution.
+
+Not the pipeline itself.
+
+Every run gets a fresh context.
+
+---
+
+# Step 2: Update `ETLPipeline`
+
+## Remove from `__init__()`
+
+Find:
+
+```python
+self.timer = StageTimer()
+
+self.run_tracker = ETLRunTracker()
+```
+
+Delete both.
+
+Your constructor becomes:
+
+```python
+def __init__(self):
+    self.profiler = DataProfiler()
+    self.standardizer = DataStandardizer()
+    self.cleaner = DataCleaner()
+    self.validator = DataValidator()
+```
+
+---
+
+# Step 3: Create Context in `run()`
+
+Add this import:
+
+```python
+from src.pipeline.context import PipelineContext
+```
+
+Now, inside `run()`.
+
+Immediately after:
+
+```python
+logger.info("Starting ETL Pipeline")
+```
+
+replace your current workflow with:
+
+```python
+with SessionLocal() as session:
+
+    context = PipelineContext(session=session)
+
+    ...
+```
+
+Everything inside the pipeline will now use `context`.
+
+---
+
+# Step 4: Update Timer Usage
+
+Currently you probably have:
+
+```python
+self.timer.measure(...)
+```
+
+Replace every occurrence with:
+
+```python
+context.timer.measure(...)
+```
+
+Example.
+
+Replace
+
+```python
+dataframe = self.timer.measure(
+    "Extraction",
+    lambda: self._extract(source),
+)
+```
+
+with
+
+```python
+dataframe = context.timer.measure(
+    "Extraction",
+    lambda: self._extract(source),
+)
+```
+
+Do this for:
+
+- Extraction
+- Profiling
+- Transformation
+- Validation
+- Loading
+
+---
+
+# Step 5: Store Statistics
+
+Immediately after extraction.
+
+Find:
+
+```python
+dataframe = context.timer.measure(...)
+```
+
+Below it add:
+
+```python
+context.extracted_records = len(dataframe)
+```
+
+---
+
+After loading.
+
+Add:
+
+```python
+context.loaded_records = len(dataframe)
+```
+
+Notice something.
+
+We no longer calculate these values repeatedly.
+
+The context owns them.
+
+---
+
+# Step 6: Refactor `_load()`
+
+Current signature:
+
+```python
+def _load(self, dataframe):
+```
+
+Replace with:
+
+```python
+def _load(
+    self,
+    dataframe,
+    context: PipelineContext,
+):
+```
+
+Replace:
+
+```python
+with SessionLocal() as session:
+
+    loader = DataLoader(session)
+```
+
+with:
+
+```python
+loader = DataLoader(context.session)
+```
+
+The loader now uses the session already owned by the pipeline.
+
+No second session.
+
+---
+
+Update the call.
+
+Replace
+
+```python
+lambda: self._load(dataframe)
+```
+
+with
+
+```python
+lambda: self._load(
+    dataframe,
+    context,
+)
+```
+
+---
+
+# Step 7: Refactor Run Repository
+
+Previously we created another session.
+
+Delete this entire block:
+
+```python
+with SessionLocal() as session:
+
+    repository = ETLRunRepository(session)
+```
+
+Replace with:
+
+```python
+repository = ETLRunRepository(
+    context.session,
+)
+```
+
+Now the ETL run history and patient loading happen inside the same session.
+
+That's much cleaner.
+
+---
+
+# Step 8: Update Tracker Usage
+
+Replace
+
+```python
+self.run_tracker.build(...)
+```
+
+with
+
+```python
+context.tracker.build(
+    ...
+    extracted=context.extracted_records,
+    loaded=context.loaded_records,
+    duration=context.timer.total_time,
+)
+```
+
+Everything now comes from the execution context.
+
+---
+
+# Result
+
+Your `run()` method becomes much easier to follow:
+
+```text
+run()
+
+│
+
+├── create context
+
+├── Extraction
+
+├── Profiling
+
+├── Transformation
+
+├── Validation
+
+├── Loading
+
+├── Save execution history
+
+└── Commit
+```
+
+All shared state lives in one place.
+
+---
+
+# Why This Is Better
+
+Suppose six months from now we add:
+
+```text
+Correlation ID
+
+Current filename
+
+Retry count
+
+Pipeline version
+
+Notification service
+
+Metrics exporter
+
+Execution UUID
+```
+
+Without `PipelineContext`:
+
+Every method signature grows.
+
+```python
+_load(
+    dataframe,
+    session,
+    timer,
+    tracker,
+    logger,
+    ...
+)
+```
+
+With `PipelineContext`:
+
+```python
+_load(
+    dataframe,
+    context,
+)
+```
+
+Much cleaner.
+
+---
+
+# One Small Improvement
+
+There's one thing I intentionally did not address yet.
+
+Right now, `_validate()` returns validation results, but we ignore them.
+
+Soon we'll change the validator to return:
+
+```python
+ValidationResult
+```
+
+containing:
+
+```text
+Valid rows
+
+Invalid rows
+
+Validation report
+
+Rejected records
+```
+
+That will let us implement one of the most valuable production ETL features:
+
+```text
+Bad records
+
+↓
+
+Reject table
+
+↓
+
+Continue loading good records
+```
+
+Instead of failing the whole pipeline because two rows had invalid dates.
+
+This is exactly how enterprise healthcare integrations behave.
+
+---
+
+## 🚀 Sprint 24 Preview
+
+This is where your project will become noticeably different from most ETL tutorials.
+
+Instead of rejecting an entire file because of a few bad rows, we'll implement a **quarantine mechanism**.
+
+Imagine a CSV with 100,000 patient records.
+
+Three rows contain invalid dates.
+
+A beginner pipeline:
+
+```text
+Validation fails
+
+↓
+
+Nothing loads
+```
+
+A production pipeline:
+
+```text
+100,000 rows
+
+↓
+
+99,997 valid
+
+↓
+
+Load into warehouse
+
+↓
+
+3 invalid
+
+↓
+
+Store in rejected_records table
+
+↓
+
+Generate validation report
+```
+
+That feature alone demonstrates a strong understanding of production data engineering because it prioritizes keeping reliable data flowing while preserving bad records for later investigation.
+
+</details>
+
+<br/><hr/><br/>
