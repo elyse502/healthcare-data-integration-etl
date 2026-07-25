@@ -10478,16 +10478,6 @@ We'll introduce that refactor after we've built ETL job history, because it will
 
 ---
 
-# Commit
-
-```bash
-git add .
-
-git commit -m "feat(monitoring): add execution timing for ETL stages"
-```
-
----
-
 # Interview Corner
 
 Question:
