@@ -9982,3 +9982,547 @@ We won't sprinkle `time.time()` calls throughout the code. Instead, we'll design
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-21</b></summary>
+
+Excellent. This is one of the sprints I'm most excited about because it introduces something you'll find in almost every mature ETL platform.
+
+So far, our logs tell us:
+
+```text
+Starting extraction...
+Extracted 2 records...
+Loading records...
+Loaded 2 records...
+```
+
+That's useful.
+
+But if someone asks:
+
+> "Why did yesterday's ETL job take 12 minutes instead of the usual 3?"
+
+We can't answer.
+
+Today we're fixing that.
+
+---
+
+# Sprint 21: Execution Metrics & Stage Timing
+
+## Business Requirement
+
+As a data engineer, I need to measure how long every ETL stage takes so I can identify performance bottlenecks and monitor pipeline health over time.
+
+---
+
+# What We'll Build
+
+Instead of this:
+
+```text
+Starting extraction...
+```
+
+We'll have:
+
+```text
+Extraction completed in 0.018 s
+```
+
+At the end of the run:
+
+```text
+============================================================
+ETL EXECUTION SUMMARY
+============================================================
+
+Extraction      : 0.018 s
+Profiling       : 0.004 s
+Transformation  : 0.013 s
+Validation      : 0.002 s
+Loading         : 0.031 s
+
+------------------------------------------------------------
+
+Total           : 0.068 s
+
+============================================================
+```
+
+This is much closer to Airflow task metrics.
+
+---
+
+# First Question
+
+Most tutorials would do this:
+
+```python
+start = time.time()
+
+...
+
+elapsed = time.time() - start
+```
+
+Then repeat it five times.
+
+I don't like that.
+
+We'll build something reusable.
+
+---
+
+# New Project Structure
+
+Create a new package.
+
+```text
+src/
+    monitoring/
+        __init__.py
+        timer.py
+```
+
+Why `monitoring`?
+
+Because later it will contain:
+
+- timers
+- metrics
+- health checks
+- execution summaries
+
+---
+
+# Step 1: Create `timer.py`
+
+Create:
+
+```text
+src/monitoring/timer.py
+```
+
+Add:
+
+```python
+from time import perf_counter
+
+
+class StageTimer:
+    """Measures execution time for ETL stages."""
+
+    def __init__(self):
+        self._timings: dict[str, float] = {}
+
+    def measure(self, stage_name: str, operation):
+        """
+        Execute an operation and record its execution time.
+
+        Args:
+            stage_name: Name of the ETL stage.
+            operation: Callable representing the stage.
+
+        Returns:
+            Whatever the callable returns.
+        """
+
+        start = perf_counter()
+
+        result = operation()
+
+        elapsed = perf_counter() - start
+
+        self._timings[stage_name] = elapsed
+
+        return result
+
+    @property
+    def timings(self):
+        return self._timings
+```
+
+---
+
+# Why `perf_counter()`?
+
+Python offers several clocks.
+
+Many beginners use:
+
+```python
+time.time()
+```
+
+We don't.
+
+`perf_counter()` is designed specifically for measuring elapsed time.
+
+It has higher precision and isn't affected by system clock adjustments.
+
+If an interviewer asks:
+
+> "Why not `time.time()`?"
+
+You now have the answer.
+
+---
+
+# Step 2: Register the Timer
+
+Open:
+
+```text
+src/pipeline/etl_pipeline.py
+```
+
+---
+
+### Add the import
+
+```python
+from src.monitoring.timer import StageTimer
+```
+
+---
+
+### Update `__init__`
+
+Find:
+
+```python
+def __init__(self):
+    ...
+```
+
+Replace it with:
+
+```python
+def __init__(self):
+    self.profiler = DataProfiler()
+    self.standardizer = DataStandardizer()
+    self.cleaner = DataCleaner()
+    self.validator = DataValidator()
+
+    self.timer = StageTimer()
+```
+
+Now every pipeline owns a timer.
+
+---
+
+# Step 3: Time the Extraction Stage
+
+Find:
+
+```python
+dataframe = self._extract(source)
+```
+
+Replace with:
+
+```python
+dataframe = self.timer.measure(
+    "Extraction",
+    lambda: self._extract(source),
+)
+```
+
+Let's understand this.
+
+We're not passing the result of `_extract()`.
+
+We're passing the function itself.
+
+The timer executes it and measures how long it takes.
+
+---
+
+# Step 4: Time Profiling
+
+Replace:
+
+```python
+self._profile(dataframe)
+```
+
+with:
+
+```python
+self.timer.measure(
+    "Profiling",
+    lambda: self._profile(dataframe),
+)
+```
+
+---
+
+# Step 5: Time Transformation
+
+Replace:
+
+```python
+dataframe = self._transform(
+    dataframe,
+    source_system,
+)
+```
+
+with:
+
+```python
+dataframe = self.timer.measure(
+    "Transformation",
+    lambda: self._transform(
+        dataframe,
+        source_system,
+    ),
+)
+```
+
+---
+
+# Step 6: Time Validation
+
+Replace:
+
+```python
+self._validate(dataframe)
+```
+
+with:
+
+```python
+self.timer.measure(
+    "Validation",
+    lambda: self._validate(dataframe),
+)
+```
+
+---
+
+# Step 7: Time Loading
+
+Replace:
+
+```python
+self._load(dataframe)
+```
+
+with:
+
+```python
+self.timer.measure(
+    "Loading",
+    lambda: self._load(dataframe),
+)
+```
+
+At this point, every stage is timed automatically.
+
+---
+
+# Step 8: Create an Execution Summary
+
+Back in:
+
+```text
+src/monitoring/timer.py
+```
+
+Add this method.
+
+```python
+def summary(self) -> str:
+    """Return a formatted execution summary."""
+
+    total = sum(self._timings.values())
+
+    lines = [
+        "=" * 60,
+        "ETL EXECUTION SUMMARY",
+        "=" * 60,
+        "",
+    ]
+
+    for stage, duration in self._timings.items():
+        lines.append(
+            f"{stage:<18}: {duration:.3f} s"
+        )
+
+    lines.extend(
+        [
+            "",
+            "-" * 60,
+            f"{'Total':<18}: {total:.3f} s",
+            "=" * 60,
+        ]
+    )
+
+    return "\n".join(lines)
+```
+
+Notice the formatting.
+
+The columns line up nicely regardless of stage name length.
+
+---
+
+# Step 9: Log the Summary
+
+Back in `etl_pipeline.py`.
+
+Find:
+
+```python
+logger.info(
+    "Pipeline completed successfully. Loaded %s records.",
+    len(dataframe),
+)
+```
+
+Immediately after it, add:
+
+```python
+logger.info("\n%s", self.timer.summary())
+```
+
+Now every execution ends with a performance report.
+
+---
+
+# Step 10: Test
+
+Run:
+
+```bash
+python main.py
+```
+
+Expected output:
+
+```text
+============================================================
+ETL EXECUTION SUMMARY
+============================================================
+
+Extraction       : 0.020 s
+Profiling        : 0.003 s
+Transformation   : 0.009 s
+Validation       : 0.002 s
+Loading          : 0.027 s
+
+------------------------------------------------------------
+Total            : 0.061 s
+============================================================
+```
+
+Your numbers will differ.
+
+That's expected.
+
+---
+
+# Why This Design?
+
+Many beginners would write:
+
+```python
+start = perf_counter()
+
+self._extract(...)
+
+logger.info(...)
+```
+
+inside every stage.
+
+That spreads timing logic throughout the codebase.
+
+Instead, we centralized it.
+
+The timer knows how to measure.
+
+The pipeline knows what to execute.
+
+Each class has one responsibility.
+
+That's clean architecture.
+
+---
+
+# One Improvement I'd Make
+
+Right now, we're using `lambda` repeatedly:
+
+```python
+lambda: self._extract(source)
+```
+
+Five times.
+
+It's clean enough for now.
+
+Later, we'll replace this with a context manager so the code becomes even more readable:
+
+```python
+with self.timer.track("Extraction"):
+    dataframe = self._extract(source)
+```
+
+This is the style you'll often see in production Python code.
+
+We'll introduce that refactor after we've built ETL job history, because it will integrate naturally with our monitoring features.
+
+---
+
+# Commit
+
+```bash
+git add .
+
+git commit -m "feat(monitoring): add execution timing for ETL stages"
+```
+
+---
+
+# Interview Corner
+
+Question:
+
+> "Why did you create a reusable timer instead of measuring each stage individually?"
+
+A strong answer:
+
+> "I wanted timing to be a reusable concern rather than embedding measurement logic inside every ETL stage. Encapsulating it in a dedicated monitoring component keeps the pipeline focused on orchestration, makes the timing logic consistent across stages, and allows future extensions such as exporting metrics or integrating with monitoring tools without changing the pipeline itself."
+
+---
+
+## 🚀 What Comes Next
+
+The execution summary is useful while you're watching the terminal.
+
+But what happens after the process exits?
+
+The information is gone.
+
+The next sprint will solve that by creating an **ETL run history** in PostgreSQL. Every execution will persist metadata such as:
+
+- Run ID.
+- Start time.
+- End time.
+- Duration.
+- Status.
+- Source system.
+- Source file.
+- Extracted record count.
+- Loaded record count.
+- Error message, if any.
+
+That feature closely matches what enterprise schedulers and data integration platforms maintain for auditing, troubleshooting, and operational reporting.
+
+</details>
+
+<br/><hr/><br/>

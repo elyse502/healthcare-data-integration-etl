@@ -8,6 +8,7 @@ from src.validate.report import ValidationReport
 from src.database.connection import SessionLocal
 from src.load.loader import DataLoader
 from src.logging.logger import logger
+from src.monitoring.timer import StageTimer
 
 
 class ETLPipeline:
@@ -17,6 +18,7 @@ class ETLPipeline:
         self.standardizer = DataStandardizer()
         self.cleaner = DataCleaner()
         self.validator = DataValidator()
+        self.timer = StageTimer()
         
     def _extract(self, source: Path):
         """Extract data from the provided source."""
@@ -88,15 +90,40 @@ class ETLPipeline:
         logger.info("Starting ETL Pipeline")
         
         try:
-            dataframe = self._extract(source)
-            self._profile(dataframe)
-            dataframe = self._transform(dataframe, source_system)
-            self._validate(dataframe)
-            self._load(dataframe)
+            dataframe = self.timer.measure(
+                "Extraction",
+                lambda: self._extract(source),
+            )
+            
+            self.timer.measure(
+                "Profiling",
+                lambda: self._profile(dataframe),
+            )
+            
+            dataframe = self.timer.measure(
+                "Transformation",
+                lambda: self._transform(
+                    dataframe,
+                    source_system,
+                ),
+            )
+            
+            self.timer.measure(
+                "Validation",
+                lambda: self._validate(dataframe),
+            )
+            
+            self.timer.measure(
+                "Loading",
+                lambda: self._load(dataframe),
+            )
+            
             logger.info(
                 "Pipeline completed successfully. Loaded %s records.",
                 len(dataframe),
             )
+            
+            logger.info("\n%s", self.timer.summary())
             
             return dataframe
         except Exception:
