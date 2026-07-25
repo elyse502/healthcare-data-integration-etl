@@ -9,6 +9,7 @@ from src.database.connection import SessionLocal
 from src.load.loader import DataLoader
 from src.logging.logger import logger
 from src.monitoring.timer import StageTimer
+from src.monitoring.run_tracker import ETLRunTracker
 
 
 class ETLPipeline:
@@ -19,6 +20,7 @@ class ETLPipeline:
         self.cleaner = DataCleaner()
         self.validator = DataValidator()
         self.timer = StageTimer()
+        self.run_tracker = ETLRunTracker()
         
     def _extract(self, source: Path):
         """Extract data from the provided source."""
@@ -118,6 +120,22 @@ class ETLPipeline:
                 lambda: self._load(dataframe),
             )
             
+            with SessionLocal() as session:
+                from src.load.run_repository import ETLRunRepository
+
+                repository = ETLRunRepository(session)
+
+                run = self.run_tracker.build(
+                    source_system=source_system,
+                    source_file=str(source),
+                    extracted=len(dataframe),
+                    loaded=len(dataframe),
+                    duration=self.timer.total_time,
+                    status="SUCCESS",
+                )
+
+                repository.save(run)
+            
             logger.info(
                 "Pipeline completed successfully. Loaded %s records.",
                 len(dataframe),
@@ -126,8 +144,26 @@ class ETLPipeline:
             logger.info("\n%s", self.timer.summary())
             
             return dataframe
-        except Exception:
+        except Exception as error:
             logger.exception("Pipeline execution failed")
+
+            with SessionLocal() as session:
+                from src.load.run_repository import ETLRunRepository
+
+                repository = ETLRunRepository(session)
+
+                run = self.run_tracker.build(
+                    source_system=source_system,
+                    source_file=str(source),
+                    extracted=0,
+                    loaded=0,
+                    duration=self.timer.total_time,
+                    status="FAILED",
+                    error_message=str(error),
+                )
+
+                repository.save(run)
+
             raise
 
     

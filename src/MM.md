@@ -10516,3 +10516,487 @@ That feature closely matches what enterprise schedulers and data integration pla
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-22</b></summary>
+
+Excellent. We're now entering what I consider the point where this project starts looking like something a professional data engineering team would build.
+
+Up until now, our pipeline processes data correctly. The problem is that once it finishes, we lose almost all operational information.
+
+Think about a real Ministry of Health environment.
+
+Every night at 2:00 AM, an ETL pipeline runs.
+
+One morning someone asks:
+
+> "Did last night's ETL succeed?"
+
+Or:
+
+> "Which hospital file failed?"
+
+Or:
+
+> "How many patient records were loaded yesterday?"
+
+Right now, we can't answer any of those questions.
+
+Production ETL systems don't just move data.
+
+They record every execution.
+
+Today we're going to build exactly that.
+
+---
+
+# Sprint 22: ETL Run History
+
+## Business Requirement
+
+> Every ETL execution should create a permanent execution record so engineers can audit, monitor, and troubleshoot pipeline runs.
+
+---
+
+# What We'll Build
+
+Every pipeline execution inserts one row into PostgreSQL.
+
+Example:
+
+| id  | status  | source_system | extracted | loaded | duration_seconds |
+| --- | ------- | ------------- | --------- | ------ | ---------------- |
+| 1   | SUCCESS | hospital_a    | 2         | 2      | 0.083            |
+| 2   | SUCCESS | hospital_b    | 325       | 325    | 1.462            |
+| 3   | FAILED  | hospital_c    | 280       | 0      | 0.593            |
+
+Later we'll expose this through an API and even visualize it.
+
+---
+
+# New Architecture
+
+We'll create a dedicated model for ETL runs.
+
+```text
+src/
+│
+├── database/
+│      models.py
+│
+├── monitoring/
+│      timer.py
+│      run_tracker.py
+│
+└── pipeline/
+       etl_pipeline.py
+```
+
+Notice something.
+
+The pipeline still doesn't know how the database stores ETL runs.
+
+That's intentional.
+
+---
+
+# Step 1: Add the ETLRun Model
+
+## File to modify
+
+```
+src/database/models.py
+```
+
+---
+
+## Add these imports
+
+Find:
+
+```python
+from datetime import date
+```
+
+Replace with:
+
+```python
+from datetime import date, datetime
+```
+
+---
+
+Find:
+
+```python
+from sqlalchemy import Date, Integer, String
+```
+
+Replace with:
+
+```python
+from sqlalchemy import Date, DateTime, Float, Integer, String
+```
+
+---
+
+## Add this class
+
+Place it **below the `Patient` model**.
+
+```python
+class ETLRun(Base):
+    __tablename__ = "etl_runs"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    source_system: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
+
+    source_file: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+    )
+
+    extracted_records: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
+    loaded_records: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+    )
+
+    duration_seconds: Mapped[float] = mapped_column(
+        Float,
+        nullable=False,
+    )
+
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+    )
+
+    completed_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        nullable=False,
+    )
+
+    error_message: Mapped[str | None] = mapped_column(
+        String,
+        nullable=True,
+    )
+```
+
+---
+
+Run:
+
+```bash
+python main.py
+```
+
+Your `create_database()` should automatically create:
+
+```
+etl_runs
+```
+
+Verify:
+
+```sql
+SELECT * FROM etl_runs;
+```
+
+It should be empty.
+
+---
+
+# Step 2: Create Run Tracker
+
+Create:
+
+```
+src/monitoring/run_tracker.py
+```
+
+Add:
+
+```python
+from datetime import datetime
+
+from src.database.models import ETLRun
+
+
+class ETLRunTracker:
+    """Builds ETL execution records."""
+
+    def __init__(self):
+        self.started_at = datetime.utcnow()
+
+    def build(
+        self,
+        source_system: str,
+        source_file: str,
+        extracted: int,
+        loaded: int,
+        duration: float,
+        status: str,
+        error_message: str | None = None,
+    ) -> ETLRun:
+        return ETLRun(
+            source_system=source_system,
+            source_file=source_file,
+            status=status,
+            extracted_records=extracted,
+            loaded_records=loaded,
+            duration_seconds=duration,
+            started_at=self.started_at,
+            completed_at=datetime.utcnow(),
+            error_message=error_message,
+        )
+```
+
+Notice that this class doesn't save anything.
+
+It only builds the model.
+
+That's another application of the Single Responsibility Principle.
+
+---
+
+# Step 3: Create Repository
+
+Create:
+
+```
+src/load/run_repository.py
+```
+
+Add:
+
+```python
+from sqlalchemy.orm import Session
+
+from src.database.models import ETLRun
+
+
+class ETLRunRepository:
+    """Persists ETL execution history."""
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def save(self, run: ETLRun) -> None:
+        self.session.add(run)
+        self.session.commit()
+```
+
+---
+
+# Step 4: Update StageTimer
+
+Open:
+
+```
+src/monitoring/timer.py
+```
+
+Add:
+
+```python
+@property
+def total_time(self) -> float:
+    return sum(self._timings.values())
+```
+
+We'll reuse this everywhere.
+
+---
+
+# Step 5: Register the Tracker
+
+Modify `ETLPipeline.__init__()`.
+
+Find:
+
+```python
+self.timer = StageTimer()
+```
+
+Immediately below it add:
+
+```python
+from src.monitoring.run_tracker import ETLRunTracker
+```
+
+at the top of the file, then:
+
+```python
+self.run_tracker = ETLRunTracker()
+```
+
+---
+
+# Step 6: Save Successful Runs
+
+In `etl_pipeline.py`, inside the `try` block, after:
+
+```python
+self._load(dataframe)
+```
+
+add:
+
+```python
+with SessionLocal() as session:
+
+    from src.load.run_repository import ETLRunRepository
+
+    repository = ETLRunRepository(session)
+
+    run = self.run_tracker.build(
+        source_system=source_system,
+        source_file=str(source),
+        extracted=len(dataframe),
+        loaded=len(dataframe),
+        duration=self.timer.total_time,
+        status="SUCCESS",
+    )
+
+    repository.save(run)
+```
+
+---
+
+# Step 7: Save Failed Runs
+
+Inside:
+
+```python
+except Exception as error:
+```
+
+replace the current block with:
+
+```python
+except Exception as error:
+
+    logger.exception("Pipeline execution failed")
+
+    with SessionLocal() as session:
+
+        from src.load.run_repository import ETLRunRepository
+
+        repository = ETLRunRepository(session)
+
+        run = self.run_tracker.build(
+            source_system=source_system,
+            source_file=str(source),
+            extracted=0,
+            loaded=0,
+            duration=self.timer.total_time,
+            status="FAILED",
+            error_message=str(error),
+        )
+
+        repository.save(run)
+
+    raise
+```
+
+Now every execution leaves a trace.
+
+---
+
+# Test
+
+Run:
+
+```bash
+python main.py
+```
+
+Then:
+
+```sql
+SELECT
+    id,
+    status,
+    source_system,
+    extracted_records,
+    loaded_records,
+    duration_seconds
+FROM etl_runs
+ORDER BY id DESC;
+```
+
+Example:
+
+| id  | status  | source_system | extracted_records | loaded_records | duration_seconds |
+| --- | ------- | ------------- | ----------------- | -------------- | ---------------- |
+| 1   | SUCCESS | hospital_a    | 2                 | 2              | 0.081            |
+
+Now intentionally break a CSV file and run again.
+
+You should see:
+
+| status | error_message     |
+| ------ | ----------------- |
+| FAILED | File not found... |
+
+That's incredibly valuable in production.
+
+---
+
+# One Refactor I'd Make
+
+You've probably noticed something awkward.
+
+We're opening a **second database session** just to save the ETL run.
+
+```python
+with SessionLocal() as session:
+```
+
+appears twice.
+
+I don't like that.
+
+In the next sprint, we'll refactor this by introducing a `PipelineContext` object that owns:
+
+- One database session.
+- One timer.
+- One run tracker.
+
+Every stage will share that context.
+
+This eliminates duplicated session management and more closely resembles how enterprise ETL frameworks manage execution state.
+
+---
+
+# Interview Corner
+
+A strong interview question is:
+
+> "Why store ETL execution history in the database instead of relying only on log files?"
+
+A solid answer:
+
+> "Logs are useful for diagnosing technical issues, but they're not structured for querying or reporting. Storing ETL execution metadata in a database allows engineers to analyze historical pipeline performance, identify trends, audit data loads, build dashboards, and monitor reliability over time."
+
+</details>
+
+<br/><hr/><br/>

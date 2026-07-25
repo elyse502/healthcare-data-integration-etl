@@ -58,3 +58,7 @@ class StageTimer:
         )
 
         return "\n".join(lines)
+    
+    @property
+    def total_time(self) -> float:
+        return sum(self._timings.values())
