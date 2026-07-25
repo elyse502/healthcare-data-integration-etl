@@ -9532,3 +9532,453 @@ That's already well above the level of most beginner ETL portfolio projects, whi
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-20</b></summary>
+
+Perfect. At this point, I'd like us to shift our mindset.
+
+Until now, we've been building an ETL pipeline.
+
+From this sprint onward, we're going to start building a **production ETL platform**.
+
+The difference is significant.
+
+A beginner ETL project answers:
+
+> "Can I move data?"
+
+A production ETL project answers:
+
+> "Can I operate this pipeline every day for the next five years?"
+
+Those are very different problems.
+
+---
+
+# Roadmap From Here
+
+Here's the order I'd follow from now on.
+
+| Sprint | Feature                                  | Importance               |
+| ------ | ---------------------------------------- | ------------------------ |
+| ✅ 20  | Refactor ETLPipeline into private stages | High                     |
+| ✅ 21  | Execution timing and metrics             | High                     |
+| ✅ 22  | ETL Run History table                    | High                     |
+| ✅ 23  | Reject invalid records (Quarantine)      | Very High                |
+| ✅ 24  | Configuration-driven pipelines           | Very High                |
+| ✅ 25  | Airflow DAG                              | Essential                |
+| ✅ 26  | REST API extraction                      | Essential                |
+| ✅ 27  | Incremental API synchronization          | Essential                |
+| ✅ 28  | Docker Compose                           | Essential                |
+| ✅ 29  | Health checks and monitoring             | Excellent resume feature |
+
+Notice something.
+
+We're no longer adding random features.
+
+Every sprint corresponds directly to something from the job description you shared.
+
+---
+
+# Sprint 20: Refactor ETLPipeline
+
+This sprint won't add any new functionality.
+
+Instead, we're going to improve the architecture.
+
+Right now your `run()` method is doing everything:
+
+```python
+extract
+
+profile
+
+standardize
+
+clean
+
+validate
+
+load
+```
+
+Today it's around 40 lines.
+
+By Sprint 29 it would be well over 150 lines.
+
+That becomes difficult to maintain.
+
+A senior engineer would probably request a refactor before adding more features.
+
+---
+
+# Target Architecture
+
+Instead of this:
+
+```text
+run()
+
+↓
+
+Everything
+```
+
+We'll have:
+
+```text
+run()
+
+│
+
+├── _extract()
+
+├── _profile()
+
+├── _transform()
+
+├── _validate()
+
+└── _load()
+```
+
+Each stage has one responsibility.
+
+---
+
+# Step 1: Refactor Extraction
+
+## File to modify
+
+```
+src/pipeline/etl_pipeline.py
+```
+
+---
+
+### Create this new private method
+
+Place it **below `__init__()`** and **above `run()`**.
+
+```python
+def _extract(self, source: Path):
+    """Extract data from the provided source."""
+
+    logger.info("Starting extraction")
+
+    extractor = ExtractorFactory.create(source)
+
+    dataframe = extractor.extract(source)
+
+    logger.info(
+        "Extracted %s records",
+        len(dataframe),
+    )
+
+    return dataframe
+```
+
+---
+
+## Update `run()`
+
+Find:
+
+```python
+extractor = ExtractorFactory.create(source)
+
+logger.info("Starting extraction")
+
+dataframe = extractor.extract(source)
+
+logger.info(
+    "Extracted %s records",
+    len(dataframe),
+)
+```
+
+Replace the whole block with:
+
+```python
+dataframe = self._extract(source)
+```
+
+---
+
+# Step 2: Refactor Profiling
+
+Create another private method immediately below `_extract()`.
+
+```python
+def _profile(self, dataframe):
+    """Generate dataset profile."""
+
+    profile = self.profiler.profile(dataframe)
+
+    logger.info(
+        "Dataset Profile: %s",
+        profile,
+    )
+
+    return profile
+```
+
+---
+
+Update `run()`.
+
+Replace:
+
+```python
+profile = self.profiler.profile(dataframe)
+
+logger.info(
+    "Dataset Profile: %s",
+    profile,
+)
+```
+
+with
+
+```python
+self._profile(dataframe)
+```
+
+Notice something.
+
+We don't need the profile afterwards.
+
+There's no reason to store it.
+
+---
+
+# Step 3: Refactor Transformation
+
+Create another private method.
+
+```python
+def _transform(
+    self,
+    dataframe,
+    source_system: str,
+):
+    """Apply transformation rules."""
+
+    logger.info("Standardizing columns")
+
+    dataframe = self.standardizer.standardize(
+        dataframe,
+        source_system=source_system,
+    )
+
+    logger.info("Cleaning gender values")
+
+    dataframe = self.cleaner.clean_gender(
+        dataframe,
+    )
+
+    logger.info("Normalizing dates")
+
+    dataframe = self.cleaner.clean_date_of_birth(
+        dataframe,
+    )
+
+    return dataframe
+```
+
+---
+
+Update `run()`.
+
+Replace all transformation code with:
+
+```python
+dataframe = self._transform(
+    dataframe,
+    source_system,
+)
+```
+
+---
+
+# Step 4: Refactor Validation
+
+Create:
+
+```python
+def _validate(self, dataframe):
+    """Validate transformed data."""
+
+    logger.info("Running validation")
+
+    results = self.validator.validate(dataframe)
+
+    ValidationReport.log(results)
+
+    return results
+```
+
+---
+
+Update `run()`.
+
+Replace:
+
+```python
+logger.info("Running validation")
+
+validation_results = self.validator.validate(
+    dataframe,
+)
+
+ValidationReport.log(validation_results)
+```
+
+with
+
+```python
+self._validate(dataframe)
+```
+
+---
+
+# Step 5: Refactor Loading
+
+Create:
+
+```python
+def _load(self, dataframe):
+    """Load validated data into PostgreSQL."""
+
+    with SessionLocal() as session:
+
+        loader = DataLoader(session)
+
+        logger.info("Loading records")
+
+        loader.load(dataframe)
+
+        logger.info(
+            "Loaded %s records into PostgreSQL.",
+            len(dataframe),
+        )
+```
+
+---
+
+Update `run()`.
+
+Replace
+
+```python
+with SessionLocal() as session:
+    ...
+```
+
+with
+
+```python
+self._load(dataframe)
+```
+
+---
+
+# Your `run()` Method
+
+After the refactor, `run()` should be reduced to roughly this:
+
+```python
+def run(
+    self,
+    source: Path,
+    source_system: str,
+):
+    logger.info("=" * 60)
+    logger.info("Starting ETL Pipeline")
+
+    try:
+        dataframe = self._extract(source)
+
+        self._profile(dataframe)
+
+        dataframe = self._transform(
+            dataframe,
+            source_system,
+        )
+
+        self._validate(dataframe)
+
+        self._load(dataframe)
+
+        logger.info(
+            "Pipeline completed successfully. Loaded %s records.",
+            len(dataframe),
+        )
+
+        return dataframe
+
+    except Exception:
+        logger.exception("Pipeline execution failed")
+        raise
+```
+
+Look how easy it is to read.
+
+Even without knowing the implementation details, you understand the workflow immediately.
+
+That's one of the goals of clean architecture.
+
+---
+
+# Test
+
+Run:
+
+```bash
+python main.py
+```
+
+You should get the exact same output as before.
+
+A good refactor changes the structure of the code, not its behavior.
+
+---
+
+# Interview Corner
+
+An interviewer asks:
+
+> "Why did you split the ETL pipeline into private methods instead of keeping everything in `run()`?"
+
+A strong answer would be:
+
+> "Each ETL stage has a single responsibility. Splitting the workflow into private methods improves readability, makes each stage easier to test in isolation, and simplifies future enhancements such as timing metrics, retries, and monitoring without making the orchestration method difficult to maintain."
+
+---
+
+## 🚀 Preview of Sprint 21
+
+Now comes one of my favorite improvements.
+
+We'll build a lightweight execution timer that measures every stage of the pipeline:
+
+```text
+============================================================
+ETL Execution Summary
+
+Extraction      : 0.023 s
+Profiling       : 0.005 s
+Transformation  : 0.014 s
+Validation      : 0.003 s
+Loading         : 0.041 s
+------------------------------------------------------------
+Total           : 0.086 s
+============================================================
+```
+
+We won't sprinkle `time.time()` calls throughout the code. Instead, we'll design a reusable timing utility that can be applied to any ETL stage. It's a cleaner approach, easier to extend, and much closer to how production engineering teams instrument their pipelines.
+
+</details>
+
+<br/><hr/><br/>

@@ -17,56 +17,90 @@ class ETLPipeline:
         self.standardizer = DataStandardizer()
         self.cleaner = DataCleaner()
         self.validator = DataValidator()
+        
+    def _extract(self, source: Path):
+        """Extract data from the provided source."""
+        logger.info("Starting extraction")
+        extractor = ExtractorFactory.create(source)
+        dataframe = extractor.extract(source)
+        logger.info(
+            "Extracted %s records",
+            len(dataframe),
+        )
+
+        return dataframe
+    
+    def _profile(self, dataframe):
+        """Generate dataset profile."""
+        profile = self.profiler.profile(dataframe)
+        logger.info(
+            "Dataset Profile: %s",
+            profile,
+        )
+
+        return profile
+    
+    def _transform(
+        self,
+        dataframe,
+        source_system: str,
+    ):
+        """Apply transformation rules."""
+        logger.info("Standardizing columns")
+        dataframe = self.standardizer.standardize(
+            dataframe,
+            source_system=source_system,
+        )
+
+        logger.info("Cleaning gender values")
+        dataframe = self.cleaner.clean_gender(
+            dataframe,
+        )
+
+        logger.info("Normalizing dates")
+        dataframe = self.cleaner.clean_date_of_birth(
+            dataframe,
+        )
+
+        return dataframe
+    
+    def _validate(self, dataframe):
+        """Validate transformed data."""
+        logger.info("Running validation")
+        results = self.validator.validate(dataframe)
+        ValidationReport.log(results)
+
+        return results
+    
+    def _load(self, dataframe):
+        """Load validated data into PostgreSQL."""
+        with SessionLocal() as session:
+            loader = DataLoader(session)
+            logger.info("Loading records")
+            loader.load(dataframe)
+            logger.info(
+                "Loaded %s records into PostgreSQL.",
+                len(dataframe),
+            )
 
     def run(self, source: Path, source_system: str):
         logger.info("=" * 60)
         logger.info("Starting ETL Pipeline")
         
         try:
-            logger.info("Starting extraction")
-            extractor = ExtractorFactory.create(source)
-            dataframe = extractor.extract(source)
+            dataframe = self._extract(source)
+            self._profile(dataframe)
+            dataframe = self._transform(dataframe, source_system)
+            self._validate(dataframe)
+            self._load(dataframe)
             logger.info(
-                "Extracted %s records",
+                "Pipeline completed successfully. Loaded %s records.",
                 len(dataframe),
             )
-
-            profile = self.profiler.profile(dataframe)
-            logger.info("Dataset Profile: %s", profile)
             
-            logger.info("Standardizing columns")
-            dataframe = self.standardizer.standardize(
-                dataframe,
-                source_system=source_system,
-            )
-            
-            logger.info("Cleaning gender values")
-            dataframe = self.cleaner.clean_gender(dataframe)
-
-            logger.info("Normalizing dates")
-            dataframe = self.cleaner.clean_date_of_birth(dataframe)
-            
-            logger.info("Running validation")
-            validation_results = self.validator.validate(dataframe)
-
-            ValidationReport.log(validation_results)
-            
-            with SessionLocal() as session:
-                loader = DataLoader(session)
-                logger.info("Loading records")
-                loader.load(dataframe)
-                logger.info(
-                    "Loaded %s records into PostgreSQL.",
-                    len(dataframe),
-                )
+            return dataframe
         except Exception:
             logger.exception("Pipeline execution failed")
             raise
 
-        logger.info(
-            "Pipeline completed successfully. Loaded %s records.",
-            len(dataframe),
-        )
-        
-        return dataframe
     
