@@ -27,3 +27,5 @@ def test_validation_counts():
     assert result.report["missing_patient_ids"] == 1
     assert result.report["invalid_genders"] == 1
     assert result.report["invalid_dates"] == 1
+    assert len(result.valid_data) == 1
+    assert len(result.invalid_data) == 1
