@@ -11563,3 +11563,1057 @@ That feature alone demonstrates a strong understanding of production data engine
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-24</b></summary>
+
+This is my favorite sprint of the entire project.
+
+If you finish this sprint well, your ETL project immediately stands out from 95% of beginner ETL projects.
+
+Why?
+
+Because almost every tutorial does this:
+
+```text
+Extract
+↓
+
+Validate
+
+↓
+
+❌ Invalid row found
+
+↓
+
+Abort pipeline
+```
+
+That is terrible in production.
+
+Imagine Rwanda's Ministry of Health sends today's patient data.
+
+There are 1,200,000 patient records.
+
+Only one patient has an invalid birth date.
+
+Should we reject all 1.2 million records?
+
+Absolutely not.
+
+A production pipeline isolates the bad records while allowing the good ones to continue through the pipeline.
+
+That's exactly what we're going to build.
+
+---
+
+# Sprint 24: Reject Invalid Records (Quarantine Pattern)
+
+## Business Requirement
+
+> Invalid records should be separated from valid records instead of causing the entire ETL job to fail.
+
+This pattern is called a **quarantine** or **reject table**.
+
+You'll find it in:
+
+- Informatica
+- Talend
+- Azure Data Factory
+- AWS Glue
+- IBM DataStage
+- Enterprise healthcare integrations
+
+---
+
+# What We'll Build
+
+Current pipeline:
+
+```text
+CSV
+
+↓
+
+Validation
+
+↓
+
+Load Everything
+```
+
+New pipeline:
+
+```text
+CSV
+
+↓
+
+Validation
+
+↓
+
+Valid Records
+      │
+      ▼
+ Warehouse
+
+Invalid Records
+      │
+      ▼
+ rejected_records
+```
+
+Now the pipeline becomes resilient.
+
+---
+
+# First Refactor
+
+Our validator currently returns something like:
+
+```python
+{
+    "missing_patient_ids": 2,
+    "invalid_genders": 1,
+    "invalid_dates": 3,
+}
+```
+
+That's useful for reporting.
+
+But there's one major problem.
+
+We don't know which rows are invalid.
+
+We only know how many.
+
+That isn't enough.
+
+---
+
+# New Architecture
+
+Instead of returning a dictionary,
+
+we'll return a dedicated object.
+
+```text
+ValidationResult
+
+├── valid_dataframe
+
+├── invalid_dataframe
+
+└── report
+```
+
+This is much more expressive.
+
+---
+
+# Step 1: Create ValidationResult
+
+Create a new file.
+
+```text
+src/
+    validate/
+        result.py
+```
+
+---
+
+## Add
+
+```python
+from dataclasses import dataclass
+
+import pandas as pd
+
+
+@dataclass
+class ValidationResult:
+    """Represents the outcome of data validation."""
+
+    valid_data: pd.DataFrame
+
+    invalid_data: pd.DataFrame
+
+    report: dict[str, int]
+```
+
+Notice how much cleaner this is than returning a tuple.
+
+---
+
+# Step 2: Refactor Validator
+
+## File
+
+```text
+src/validate/validator.py
+```
+
+We're going to replace the return value.
+
+---
+
+## Current
+
+Something similar to:
+
+```python
+return {
+    ...
+}
+```
+
+Delete that.
+
+---
+
+## Replace with
+
+```python
+from src.validate.result import ValidationResult
+```
+
+Now, inside `validate()`.
+
+Create a validation mask.
+
+```python
+valid_mask = (
+    dataframe["patient_id"].notna()
+    & dataframe["gender"].isin(["Male", "Female"])
+    & dataframe["date_of_birth"].notna()
+)
+```
+
+Split the DataFrame.
+
+```python
+valid_data = dataframe[valid_mask].copy()
+
+invalid_data = dataframe[~valid_mask].copy()
+```
+
+Build the report.
+
+```python
+report = {
+    "missing_patient_ids": dataframe["patient_id"].isna().sum(),
+    "invalid_genders": (~dataframe["gender"].isin(["Male", "Female"])).sum(),
+    "invalid_dates": dataframe["date_of_birth"].isna().sum(),
+}
+```
+
+Return
+
+```python
+return ValidationResult(
+    valid_data=valid_data,
+    invalid_data=invalid_data,
+    report=report,
+)
+```
+
+Much better.
+
+---
+
+# Step 3: Update ValidationReport
+
+## File
+
+```text
+src/validate/report.py
+```
+
+Current:
+
+```python
+ValidationReport.log(results)
+```
+
+Replace with
+
+```python
+ValidationReport.log(result.report)
+```
+
+because we're now receiving a `ValidationResult`.
+
+---
+
+# Step 4: Update ETLPipeline
+
+Current
+
+```python
+self._validate(dataframe)
+```
+
+Replace with
+
+```python
+validation = self._validate(dataframe)
+```
+
+Update `_validate()`.
+
+Instead of
+
+```python
+results = self.validator.validate(dataframe)
+
+ValidationReport.log(results)
+
+return results
+```
+
+replace with
+
+```python
+result = self.validator.validate(dataframe)
+
+ValidationReport.log(result.report)
+
+return result
+```
+
+---
+
+# Step 5: Load Only Valid Records
+
+Current
+
+```python
+self._load(
+    dataframe,
+    context,
+)
+```
+
+Replace with
+
+```python
+self._load(
+    validation.valid_data,
+    context,
+)
+```
+
+This is the biggest behavior change.
+
+We no longer load invalid rows.
+
+---
+
+# Step 6: Track Counts
+
+After validation
+
+replace
+
+```python
+context.loaded_records = len(dataframe)
+```
+
+with
+
+```python
+context.loaded_records = len(validation.valid_data)
+```
+
+Now your ETL statistics become accurate.
+
+---
+
+# Step 7: Create Reject Model
+
+## Modify
+
+```text
+src/database/models.py
+```
+
+Add below `ETLRun`.
+
+```python
+from sqlalchemy import JSON
+```
+
+Then create:
+
+```python
+class RejectedRecord(Base):
+    __tablename__ = "rejected_records"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    source_system: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
+
+    reason: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    payload: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
+    )
+```
+
+Why JSON?
+
+Because tomorrow another source might have 30 columns instead of 6.
+
+We don't want to redesign the database every time.
+
+---
+
+# Step 8: Create Reject Repository
+
+Create
+
+```text
+src/load/rejected_repository.py
+```
+
+```python
+from sqlalchemy.orm import Session
+
+from src.database.models import RejectedRecord
+
+
+class RejectedRecordRepository:
+
+    def __init__(self, session: Session):
+        self.session = session
+
+    def save_many(self, records: list[RejectedRecord]):
+
+        self.session.add_all(records)
+```
+
+Notice.
+
+No commit.
+
+The pipeline transaction controls commits.
+
+---
+
+# Step 9: Save Rejected Records
+
+Inside `_validate()` or immediately after it in `run()`.
+
+Build:
+
+```python
+rejected = []
+
+for _, row in validation.invalid_data.iterrows():
+
+    rejected.append(
+        RejectedRecord(
+            source_system=source_system,
+            reason="Validation failed",
+            payload=row.to_dict(),
+        )
+    )
+```
+
+Then
+
+```python
+repository = RejectedRecordRepository(
+    context.session,
+)
+
+repository.save_many(rejected)
+```
+
+Now every rejected record is preserved.
+
+Nothing is lost.
+
+---
+
+# Test
+
+Create a CSV.
+
+```csv
+Patient ID,Name,Gender,DOB,Phone,District
+P001,Alice,Female,1999-01-15,0788,Gasabo
+P002,John,Unknown,1999-02-20,0788,Kicukiro
+P003,David,Male,,0788,Huye
+```
+
+Run.
+
+Warehouse
+
+```text
+patients
+
+↓
+
+Alice
+```
+
+Reject table
+
+```text
+John
+
+↓
+
+Unknown gender
+
+David
+
+↓
+
+Missing DOB
+```
+
+Exactly what we want.
+
+---
+
+# What About the Reason?
+
+Right now
+
+```python
+reason="Validation failed"
+```
+
+is too generic.
+
+In the next sprint we'll generate reasons like
+
+```text
+Invalid gender
+
+Missing patient ID
+
+Invalid date format
+
+Duplicate patient ID
+
+Phone number too short
+```
+
+That makes debugging much easier for data stewards.
+
+---
+
+# Why This Sprint Matters
+
+If I were interviewing two candidates:
+
+Candidate A:
+
+> "My ETL pipeline validates records."
+
+Candidate B:
+
+> "My ETL pipeline separates valid and invalid records, stores rejected rows in a quarantine table as JSON for later remediation, and continues loading valid data to maintain data availability."
+
+Candidate B demonstrates a much stronger understanding of production data engineering.
+
+---
+
+## One Final Suggestion
+
+This sprint exposes one weakness in our current validator.
+
+We're validating everything in one large method.
+
+As validation rules grow, that method will become harder to maintain.
+
+In the next refactor, I'd like us to move toward a rule-based validation engine, where each rule is its own class, such as:
+
+```text
+src/validate/rules/
+├── patient_id_rule.py
+├── gender_rule.py
+├── date_of_birth_rule.py
+├── phone_number_rule.py
+└── duplicate_patient_rule.py
+```
+
+The validator would simply execute all registered rules and combine their results.
+
+This follows the Open/Closed Principle: adding a new validation rule won't require modifying the validator itself. That's a common design in enterprise ETL frameworks and will make your project significantly more extensible.
+
+---
+
+<details>
+    <summary><b>More Clarity on Step-3: Update ValidationReport</b></summary>
+
+Good catch. This is exactly the kind of thing you should question instead of assuming the instructions are always correct.
+
+The confusion comes from the fact that I was referring to the **call site**, not the implementation of `ValidationReport`.
+
+Your `report.py` is already correct:
+
+```python
+from src.logging.logger import logger
+
+
+class ValidationReport:
+    @staticmethod
+    def log(results: dict) -> None:
+        logger.info("Validation Report")
+        for rule, count in results.items():
+            logger.info("%s: %s", rule, count)
+```
+
+There is nothing to change in this file.
+
+---
+
+## What actually changes
+
+The change happens in **`etl_pipeline.py`**, because your validator will no longer return a `dict`.
+
+### Before
+
+Your validator returned:
+
+```python
+{
+    "missing_patient_ids": 0,
+    "invalid_genders": 1,
+    "invalid_dates": 2,
+}
+```
+
+So you had:
+
+```python
+validation_results = self.validator.validate(dataframe)
+
+ValidationReport.log(validation_results)
+```
+
+Here, `validation_results` was a dictionary.
+
+---
+
+### After introducing `ValidationResult`
+
+Your validator returns something like:
+
+```python
+ValidationResult(
+    valid_data=...,
+    invalid_data=...,
+    report={
+        "missing_patient_ids": 0,
+        "invalid_genders": 1,
+        "invalid_dates": 2,
+    },
+)
+```
+
+Now you receive an object, not a dictionary.
+
+So instead of passing the whole object:
+
+```python
+ValidationReport.log(result)      # ❌ Wrong
+```
+
+you pass only its `report` field:
+
+```python
+ValidationReport.log(result.report)   # ✅ Correct
+```
+
+---
+
+## Therefore, `_validate()` changes
+
+### Before
+
+```python
+def _validate(self, dataframe):
+    logger.info("Running validation")
+
+    results = self.validator.validate(dataframe)
+
+    ValidationReport.log(results)
+
+    return results
+```
+
+---
+
+### After
+
+```python
+def _validate(self, dataframe):
+    logger.info("Running validation")
+
+    result = self.validator.validate(dataframe)
+
+    ValidationReport.log(result.report)
+
+    return result
+```
+
+Notice that **`ValidationReport` itself did not change**.
+
+Only the type of object returned by `DataValidator.validate()` changed.
+
+---
+
+## My recommendation
+
+I also want to pause the current roadmap for a moment.
+
+We've reached a point where several consecutive sprints introduce significant architectural changes. Before continuing with the quarantine feature, I'd like us to first stabilize the validation layer.
+
+Here's the order I'd recommend:
+
+1. Refactor `ValidationResult` and make sure everything compiles.
+2. Verify the pipeline still loads valid records correctly.
+3. Refactor validation into reusable rule classes.
+4. Then implement the quarantine table.
+
+That progression is smaller, easier to test, and closer to how a production team would evolve the codebase. It also reduces the chances of introducing multiple bugs at once.
+
+<details>
+    <summary><b>Step-3 Enhancement...</b></summary>
+
+You're very close, but **no**. There are a couple of inconsistencies because we've mixed two different refactoring stages. This is exactly why I suggested slowing down a bit. Let's review it as if I were reviewing your pull request.
+
+Overall, I'd rate it **9.5/10**. The remaining issues are small but important.
+
+---
+
+# ✅ 1. Biggest Issue: Validation result is ignored
+
+Right now you have:
+
+```python
+context.timer.measure(
+    "Validation",
+    lambda: self._validate(dataframe),
+)
+```
+
+But `_validate()` now returns a `ValidationResult`.
+
+You're throwing it away.
+
+Later, you do:
+
+```python
+self._load(
+    dataframe,
+    context,
+)
+```
+
+which loads **all** rows, including invalid ones.
+
+Instead, capture the result:
+
+```python
+validation = context.timer.measure(
+    "Validation",
+    lambda: self._validate(dataframe),
+)
+```
+
+Then load only the valid records:
+
+```python
+context.timer.measure(
+    "Loading",
+    lambda: self._load(
+        validation.valid_data,
+        context,
+    ),
+)
+```
+
+This is the biggest issue in the current implementation.
+
+---
+
+# ✅ 2. Loaded record count
+
+Currently:
+
+```python
+context.loaded_records = len(dataframe)
+```
+
+That was correct before introducing `ValidationResult`.
+
+Now it should be:
+
+```python
+context.loaded_records = len(validation.valid_data)
+```
+
+Otherwise, your ETL run history will incorrectly report that all records were loaded.
+
+---
+
+# ✅ 3. Return value
+
+Currently:
+
+```python
+return dataframe
+```
+
+Ask yourself:
+
+What should `run()` return?
+
+Originally it returned the transformed DataFrame because that's all we had.
+
+Now we have:
+
+- `validation.valid_data`
+- `validation.invalid_data`
+
+I would return the valid data:
+
+```python
+return validation.valid_data
+```
+
+Later we might even return the entire `ValidationResult`, but for now, returning the valid records is the better choice.
+
+---
+
+# ✅ 4. `_profile()`
+
+You currently have:
+
+```python
+def _profile(self, dataframe):
+    profile = self.profiler.profile(dataframe)
+
+    logger.info(
+        "Dataset Profile: %s",
+        profile,
+    )
+
+    return profile
+```
+
+Notice that you never use the returned profile.
+
+You're doing:
+
+```python
+context.timer.measure(
+    "Profiling",
+    lambda: self._profile(dataframe),
+)
+```
+
+No one uses the return value.
+
+I'd simplify `_profile()`:
+
+```python
+def _profile(self, dataframe):
+    """Generate dataset profile."""
+
+    profile = self.profiler.profile(dataframe)
+
+    logger.info(
+        "Dataset Profile: %s",
+        profile,
+    )
+```
+
+No return statement.
+
+Cleaner.
+
+---
+
+# ✅ 5. Loading log
+
+This:
+
+```python
+logger.info(
+    "Loaded %s records into PostgreSQL.",
+    len(dataframe),
+)
+```
+
+is fine because `_load()` now receives:
+
+```python
+validation.valid_data
+```
+
+So `len(dataframe)` already represents the valid records.
+
+No changes needed.
+
+---
+
+# ⚠️ 6. Repository import
+
+Currently:
+
+```python
+from src.load.run_repository import ETLRunRepository
+```
+
+This works.
+
+Personally, I'd move it to:
+
+```text
+src/repositories/
+```
+
+instead of
+
+```text
+src/load/
+```
+
+Why?
+
+`ETLRunRepository` doesn't load data.
+
+It persists metadata.
+
+The current location isn't wrong, but after a few more repositories you'll probably want something like:
+
+```text
+src/
+    repositories/
+        patient_repository.py
+        rejected_record_repository.py
+        etl_run_repository.py
+```
+
+For now, you can leave it where it is.
+
+---
+
+# ⚠️ 7. Exception block
+
+This is good:
+
+```python
+except Exception as error:
+```
+
+Much better than:
+
+```python
+except Exception:
+```
+
+because you preserve the error message.
+
+---
+
+# ⭐ 8. One thing I would improve
+
+Instead of:
+
+```python
+validation = context.timer.measure(
+    "Validation",
+    lambda: self._validate(dataframe),
+)
+```
+
+I'd eventually like `_validate()` to update the context itself:
+
+```python
+validation = context.validation
+```
+
+or
+
+```python
+context.validation_result
+```
+
+Why?
+
+As the project grows, more parts of the pipeline will need validation details.
+
+Keeping them in the context avoids passing another object around.
+
+That's a future enhancement, not something to change now.
+
+---
+
+# ✅ What `run()` should look like
+
+The key flow should now be:
+
+```python
+dataframe = extract()
+
+profile()
+
+dataframe = transform()
+
+validation = validate()
+
+load(validation.valid_data)
+
+context.loaded_records = len(validation.valid_data)
+
+save_run()
+
+return validation.valid_data
+```
+
+That's the important change.
+
+---
+
+# My Recommendation Before Moving On
+
+I'd like us to stop adding new features after this change and verify everything still works.
+
+Specifically:
+
+1. Create a CSV with one invalid gender.
+2. Run the pipeline.
+3. Confirm:
+   - `patients` contains only valid rows.
+   - `rejected_records` contains the invalid row.
+   - `etl_runs.loaded_records` equals only the number of valid rows.
+   - The execution summary still prints correctly.
+
+Once those four checks pass, we'll have a solid foundation for the next phase, which will introduce a rule-based validation engine and API ingestion. That sequence will keep the project stable while continuing to add features that align closely with the ETL role you're targeting.
+
+</details>
+
+<br/><hr/><br/>

@@ -22,8 +22,8 @@ def test_validation_counts():
 
     validator = DataValidator()
 
-    report = validator.validate(dataframe)
+    result = validator.validate(dataframe)
 
-    assert report["missing_patient_ids"] == 1
-    assert report["invalid_genders"] == 1
-    assert report["invalid_dates"] == 1
+    assert result.report["missing_patient_ids"] == 1
+    assert result.report["invalid_genders"] == 1
+    assert result.report["invalid_dates"] == 1

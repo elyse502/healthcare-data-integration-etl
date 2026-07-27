@@ -10,6 +10,8 @@ from src.load.loader import DataLoader
 from src.logging.logger import logger
 from src.pipeline.context import PipelineContext
 from src.load.run_repository import ETLRunRepository
+from src.database.models import RejectedRecord
+from src.load.rejected_repository import RejectedRecordRepository
 
 
 class ETLPipeline:
@@ -35,12 +37,11 @@ class ETLPipeline:
     def _profile(self, dataframe):
         """Generate dataset profile."""
         profile = self.profiler.profile(dataframe)
+
         logger.info(
             "Dataset Profile: %s",
             profile,
         )
-
-        return profile
     
     def _transform(
         self,
@@ -69,10 +70,10 @@ class ETLPipeline:
     def _validate(self, dataframe):
         """Validate transformed data."""
         logger.info("Running validation")
-        results = self.validator.validate(dataframe)
-        ValidationReport.log(results)
+        result = self.validator.validate(dataframe)
+        ValidationReport.log(result.report)
 
-        return results
+        return result
     
     def _load(
         self,
@@ -115,19 +116,37 @@ class ETLPipeline:
                     ),
                 )
                 
-                context.timer.measure(
+                validation = context.timer.measure(
                     "Validation",
                     lambda: self._validate(dataframe),
                 )
                 
+                rejected = []
+
+                for _, row in validation.invalid_data.iterrows():
+
+                    rejected.append(
+                        RejectedRecord(
+                            source_system=source_system,
+                            reason="Validation failed",
+                            payload=row.to_dict(),
+                        )
+                    )
+                    
+                repository = RejectedRecordRepository(
+                    context.session,
+                )
+                repository.save_many(rejected)
+                
                 context.timer.measure(
                     "Loading",
                     lambda: self._load(
-                        dataframe,
+                        validation.valid_data,
                         context,
-                    )
+                    ),
                 )
-                context.loaded_records = len(dataframe)
+                
+                context.loaded_records = len(validation.valid_data)
                 
                 repository = ETLRunRepository(context.session)
 
@@ -149,7 +168,7 @@ class ETLPipeline:
                 
                 logger.info("\n%s", context.timer.summary())
                 
-                return dataframe
+                return validation.valid_data
             except Exception as error:
                 logger.exception("Pipeline execution failed")
 

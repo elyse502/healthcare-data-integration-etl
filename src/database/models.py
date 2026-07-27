@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from sqlalchemy import Date, DateTime, Float, Integer, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import JSON
 
 
 class Base(DeclarativeBase):
@@ -101,4 +102,29 @@ class ETLRun(Base):
     error_message: Mapped[str | None] = mapped_column(
         String,
         nullable=True,
+    )
+    
+    
+class RejectedRecord(Base):
+    __tablename__ = "rejected_records"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    source_system: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+    )
+
+    reason: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    payload: Mapped[dict] = mapped_column(
+        JSON,
+        nullable=False,
     )
