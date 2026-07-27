@@ -89,6 +89,26 @@ class ETLPipeline:
             "Loaded %s records into PostgreSQL.",
             len(dataframe),
         )
+        
+    def _save_rejected_records(
+        self,
+        validation,
+        source_system: str,
+        context: PipelineContext,
+    ) -> None:
+        """Persist invalid records produced during validation."""
+        rejected = [
+            RejectedRecord(
+                source_system=source_system,
+                reason="Validation failed",
+                payload=row_to_json(row),
+            )
+            for _, row in validation.invalid_data.iterrows()
+        ]
+
+        if rejected:
+            repository = RejectedRecordRepository(context.session)
+            repository.save_many(rejected)
 
     def run(self, source: Path, source_system: str):
         logger.info("=" * 60)
@@ -122,21 +142,11 @@ class ETLPipeline:
                     lambda: self._validate(dataframe),
                 )
                 
-                rejected = []
-
-                for _, row in validation.invalid_data.iterrows():
-                    rejected.append(
-                        RejectedRecord(
-                            source_system=source_system,
-                            reason="Validation failed",
-                            payload=row_to_json(row),
-                        )
-                    )
-                    
-                repository = RejectedRecordRepository(
-                    context.session,
+                self._save_rejected_records(
+                    validation,
+                    source_system,
+                    context,
                 )
-                repository.save_many(rejected)
                 
                 context.timer.measure(
                     "Loading",
@@ -170,6 +180,7 @@ class ETLPipeline:
                 
                 return validation.valid_data
             except Exception as error:
+                context.session.rollback()
                 logger.exception("Pipeline execution failed")
 
                 repository = ETLRunRepository(context.session)
