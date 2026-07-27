@@ -163,7 +163,7 @@ class ETLPipeline:
                 
                 logger.info(
                     "Pipeline completed successfully. Loaded %s records.",
-                    len(dataframe),
+                    context.loaded_records,
                 )
                 
                 logger.info("\n%s", context.timer.summary())
