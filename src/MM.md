@@ -12093,6 +12093,418 @@ Exactly what we want.
 
 ---
 
+<details>
+    <summary><b>Addressing some bugs</b></summary>
+
+These are excellent findings. They show you're testing the project like an engineer instead of simply implementing features. Both issues are expected after the `ValidationResult` refactor, and one of them exposes a design flaw we should fix before moving forward.
+
+Let's address them one by one.
+
+---
+
+# Issue 1: Failing Unit Test
+
+This one is straightforward.
+
+## Why it fails
+
+Previously, your validator returned a dictionary:
+
+```python
+report = validator.validate(dataframe)
+
+assert report["missing_patient_ids"] == 1
+```
+
+Now it returns:
+
+```python
+ValidationResult(
+    valid_data=...,
+    invalid_data=...,
+    report={...},
+)
+```
+
+So this line:
+
+```python
+assert report["missing_patient_ids"] == 1
+```
+
+tries to index a class, which causes:
+
+```
+TypeError:
+ValidationResult object is not subscriptable
+```
+
+---
+
+## Fix
+
+Open:
+
+```
+tests/test_validator.py
+```
+
+Replace:
+
+```python
+report = validator.validate(dataframe)
+
+assert report["missing_patient_ids"] == 1
+assert report["invalid_genders"] == 1
+assert report["invalid_dates"] == 1
+```
+
+with:
+
+```python
+result = validator.validate(dataframe)
+
+assert result.report["missing_patient_ids"] == 1
+assert result.report["invalid_genders"] == 1
+assert result.report["invalid_dates"] == 1
+```
+
+Now add a few more assertions.
+
+This is one advantage of returning a richer object.
+
+```python
+assert len(result.valid_data) == 1
+assert len(result.invalid_data) == 1
+```
+
+Your validator test becomes much stronger.
+
+---
+
+# Issue 2: Timestamp is not JSON serializable
+
+This is the interesting one.
+
+This isn't a PostgreSQL problem.
+
+It isn't a SQLAlchemy problem.
+
+It isn't even a JSON problem.
+
+It's a Pandas problem.
+
+---
+
+## What happened?
+
+Inside your quarantine code you're doing something similar to:
+
+```python
+payload=row.to_dict()
+```
+
+Looks harmless.
+
+But let's inspect the row.
+
+```python
+print(row.to_dict())
+```
+
+You'll get something like
+
+```python
+{
+    "patient_id": "P003",
+    "full_name": "David",
+    "gender": "Male",
+    "date_of_birth": Timestamp("NaT"),
+    "district": "Huye"
+}
+```
+
+or
+
+```python
+Timestamp("1999-01-15 00:00:00")
+```
+
+A Pandas `Timestamp` is **not** JSON serializable.
+
+When SQLAlchemy tries to insert the JSON column it internally calls
+
+```python
+json.dumps(payload)
+```
+
+Python immediately throws
+
+```
+TypeError
+
+Timestamp is not JSON serializable
+```
+
+Exactly the error you saw.
+
+---
+
+# Don't Hack Around It
+
+A beginner solution is:
+
+```python
+payload=str(row.to_dict())
+```
+
+Never do that.
+
+Now your JSON becomes one giant string.
+
+You lose all structure.
+
+---
+
+# Correct Solution
+
+We need a serializer.
+
+Create a helper.
+
+---
+
+## New file
+
+```
+src/utils/json.py
+```
+
+Add
+
+```python
+from datetime import date, datetime
+
+import pandas as pd
+
+
+def to_json_serializable(value):
+    """Convert objects into JSON-safe values."""
+
+    if pd.isna(value):
+        return None
+
+    if isinstance(value, (pd.Timestamp, datetime, date)):
+        return value.isoformat()
+
+    return value
+```
+
+---
+
+Now add
+
+```python
+def row_to_json(row):
+    """Convert a Pandas row into JSON."""
+
+    return {
+        column: to_json_serializable(value)
+        for column, value in row.items()
+    }
+```
+
+Notice something.
+
+This helper doesn't know anything about ETL.
+
+It simply converts Python objects into JSON-safe objects.
+
+Exactly one responsibility.
+
+---
+
+# Update the Quarantine Code
+
+Instead of
+
+```python
+payload=row.to_dict()
+```
+
+use
+
+```python
+from src.utils.json import row_to_json
+```
+
+Then
+
+```python
+payload=row_to_json(row)
+```
+
+Now
+
+```
+Timestamp
+```
+
+becomes
+
+```
+1999-01-15T00:00:00
+```
+
+which PostgreSQL accepts immediately.
+
+---
+
+# There's Another Bug Hidden Here
+
+While reading your traceback I noticed something much more important.
+
+Look carefully.
+
+```
+Loading records
+
+↓
+
+commit()
+
+↓
+
+ERROR
+```
+
+The commit failed.
+
+Why?
+
+Because rejected records are being inserted before the valid patient records are committed, and both operations are sharing the same SQLAlchemy session.
+
+This exposes a design issue.
+
+---
+
+## Who should commit?
+
+Right now you have commits scattered around.
+
+For example, your `DataLoader` probably contains something like:
+
+```python
+self.repository.session.commit()
+```
+
+I would remove that completely.
+
+Repositories and loaders should never decide when a transaction finishes.
+
+The pipeline orchestrates the work.
+
+A cleaner design is:
+
+```text
+Extract
+
+↓
+
+Transform
+
+↓
+
+Validate
+
+↓
+
+Save valid patients
+
+↓
+
+Save rejected rows
+
+↓
+
+Save ETL run
+
+↓
+
+Commit once
+```
+
+One transaction.
+
+One commit.
+
+If anything fails, everything rolls back.
+
+That's how enterprise ETL systems maintain consistency.
+
+---
+
+# I Recommend One Small Refactor Before We Continue
+
+Instead of continuing with more features, I'd like to refactor transaction management.
+
+The goal would be:
+
+```
+ETLPipeline
+
+↓
+
+begin transaction
+
+↓
+
+load patients
+
+↓
+
+save rejected rows
+
+↓
+
+save ETL run
+
+↓
+
+commit
+
+↓
+
+done
+```
+
+No `commit()` inside:
+
+- `DataLoader`
+- `PatientRepository`
+- `RejectedRepository`
+- `ETLRunRepository`
+
+Each of those classes should only stage changes with:
+
+```python
+session.add(...)
+```
+
+or
+
+```python
+session.add_all(...)
+```
+
+The pipeline should perform the single `session.commit()` once everything succeeds, and `session.rollback()` if anything fails.
+
+This gives you atomic ETL runs. Either all related data is persisted together, or none of it is. That's the behavior you'd want in a production healthcare integration pipeline.
+
+</details>
+
+---
+
 # What About the Reason?
 
 Right now

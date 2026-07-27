@@ -1,3 +1,4 @@
 Patient ID,Name,Gender,DOB,Phone,District
-P001,Alice Smith,F,1999-01-15,0788123456,Gasabo
-P002,John Doe,M,2001-03-11,0788456789,Kicukiro
+P001,Alice,Female,1999-01-15,0788,Gasabo
+P002,John,Unknown,1999-02-20,0788,Kicukiro
+P003,David,Male,,0788,Huye

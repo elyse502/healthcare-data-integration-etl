@@ -12,6 +12,7 @@ from src.pipeline.context import PipelineContext
 from src.load.run_repository import ETLRunRepository
 from src.database.models import RejectedRecord
 from src.load.rejected_repository import RejectedRecordRepository
+from src.utils.json import row_to_json
 
 
 class ETLPipeline:
@@ -124,12 +125,11 @@ class ETLPipeline:
                 rejected = []
 
                 for _, row in validation.invalid_data.iterrows():
-
                     rejected.append(
                         RejectedRecord(
                             source_system=source_system,
                             reason="Validation failed",
-                            payload=row.to_dict(),
+                            payload=row_to_json(row),
                         )
                     )
                     
