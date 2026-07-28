@@ -1,9 +1,18 @@
 import pandas as pd
+from src.validate.rules.gender import GenderRule
+from src.validate.rules.patient_id import PatientIdRule
+from src.validate.rules.date_of_birth import DateOfBirthRule
 from src.validate.result import ValidationResult
 
 
 class DataValidator:
     """Runs business validation rules."""
+    def __init__(self):
+        self.rules = [
+            PatientIdRule(),
+            GenderRule(),
+            DateOfBirthRule(),
+        ]
 
     def validate(self, dataframe: pd.DataFrame) -> dict:
         valid_mask = (

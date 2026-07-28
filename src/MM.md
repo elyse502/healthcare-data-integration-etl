@@ -13380,3 +13380,594 @@ That improvement will make the `rejected_records` table useful for data stewards
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Next Sprints Planning</b></summary>
+
+Yes. I think this is the right time to move on.
+
+You've reached an important milestone. Instead of continuing to polish transaction management indefinitely, we should start adding features that make the project look like a real healthcare ETL platform. We can always come back for a final refactoring pass later.
+
+## Where we stand
+
+Here's how I'd assess the project so far:
+
+| Component              | Status                 |
+| ---------------------- | ---------------------- |
+| Project architecture   | ✅ Stable              |
+| Modular extractors     | ✅ Complete            |
+| Data profiling         | ✅ Complete            |
+| Data standardization   | ✅ Complete            |
+| Data cleaning          | ✅ Complete            |
+| Validation             | ✅ Good foundation     |
+| PostgreSQL loading     | ✅ Complete            |
+| Upserts                | ✅ Complete            |
+| Execution logging      | ✅ Complete            |
+| Execution timing       | ✅ Complete            |
+| ETL execution history  | ✅ Complete            |
+| Rejected records table | ✅ Good foundation     |
+| Transaction management | ✅ Good enough for now |
+
+This is already much stronger than the typical ETL portfolio project you'll find online.
+
+---
+
+# Phase 2: Production Data Quality Engine
+
+This is where the project starts resembling the responsibilities in the job description you shared.
+
+Instead of having one validator containing several checks, we'll build a validation engine.
+
+Current architecture:
+
+```text
+DataValidator
+    ├── validate patient id
+    ├── validate gender
+    ├── validate date
+    └── validate phone
+```
+
+Target architecture:
+
+```text
+ValidationEngine
+        │
+        ├── PatientIdRule
+        ├── GenderRule
+        ├── DateOfBirthRule
+        ├── PhoneNumberRule
+        ├── DistrictRule
+        └── DuplicatePatientRule
+```
+
+This is much easier to extend.
+
+---
+
+# Sprint 23: Rule-Based Validation
+
+## Goal
+
+Replace one large validator with independent validation rules.
+
+We'll create a structure like this:
+
+```text
+src/
+    validate/
+        rules/
+            base.py
+            patient_id.py
+            gender.py
+            dob.py
+            phone.py
+```
+
+Later we'll add:
+
+```text
+district.py
+duplicate_patient.py
+national_id.py
+```
+
+without changing the validator itself.
+
+This is a classic application of the Open/Closed Principle.
+
+---
+
+## Sprint 24: Specific Rejection Reasons
+
+Instead of storing:
+
+```text
+Validation failed
+```
+
+we'll generate:
+
+```text
+Invalid gender
+```
+
+or
+
+```text
+Missing patient ID
+```
+
+or
+
+```text
+Invalid date format
+```
+
+or
+
+```text
+Phone number must contain 10 digits
+```
+
+or
+
+```text
+Duplicate patient ID
+```
+
+This is how data stewards identify and fix bad records.
+
+---
+
+## Sprint 25: Phone Number Validation
+
+We'll implement checks such as:
+
+- Missing phone number
+- Too short
+- Too long
+- Contains letters
+- Invalid Rwanda format
+
+For example:
+
+```text
+0788123456      ✅
+
+250788123456    ✅
+
+12345           ❌
+
+07ABC12345      ❌
+
+NULL            ❌
+```
+
+---
+
+## Sprint 26: Duplicate Detection
+
+We'll detect:
+
+- Duplicate patient IDs within the incoming file.
+- Duplicate patient IDs already in PostgreSQL.
+- Duplicate records based on business rules.
+
+This introduces an important ETL concept: data quality versus data integrity.
+
+---
+
+## Sprint 27: Data Quality Metrics
+
+At the end of every run, we'll produce a summary like:
+
+```text
+Records extracted : 1000
+
+Valid             : 972
+
+Rejected          : 28
+
+Success rate      : 97.2%
+
+Top rejection reasons
+
+• Invalid phone : 12
+• Invalid gender : 8
+• Missing DOB : 5
+• Missing ID : 3
+```
+
+This is the kind of operational insight ETL engineers and analysts use to monitor data quality.
+
+---
+
+## Sprint 28: REST API Extraction
+
+So far we've extracted from:
+
+- CSV
+- Excel
+- JSON
+
+Next we'll add:
+
+```text
+Hospital API
+
+↓
+
+ExtractorFactory
+
+↓
+
+Pipeline
+```
+
+We'll use the `requests` library to fetch patient data from a simulated API.
+
+This aligns directly with the job requirement around APIs and data exchange.
+
+---
+
+## Sprint 29: Scheduling
+
+We'll automate the pipeline using:
+
+- Cron (Linux)
+- Windows Task Scheduler
+- Airflow
+
+We'll begin with Airflow because it's widely used in data engineering.
+
+---
+
+## Sprint 30: Docker
+
+We'll containerize the project with:
+
+- PostgreSQL
+- ETL application
+
+using Docker Compose.
+
+That will make the project much easier to run and deploy.
+
+---
+
+## Sprint 31: Documentation
+
+We'll finish with:
+
+- Architecture diagram
+- Data flow diagram
+- Sequence diagram
+- Comprehensive `README.md`
+- API documentation
+- Interview talking points
+
+By the end, this repository won't just demonstrate Python and SQL. It will tell the story of how you designed a maintainable ETL system, handled data quality, built reusable components, tracked execution history, and prepared the project for API integrations and orchestration. Those are exactly the kinds of decisions interviewers often ask candidates to explain.
+
+I think Sprint 23, the rule-based validation engine, is the right next step. It's one of the biggest architectural improvements remaining, and every validation feature we add afterward will build cleanly on top of it.
+
+</details>
+
+<br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-23</b></summary>
+
+Excellent. This is one of the biggest improvements we'll make to the project. After this sprint, adding new validation rules will become much easier, and your project will look much closer to production ETL software.
+
+# Sprint 23: Rule-Based Validation Engine
+
+## Goal
+
+Instead of one validator containing all validation logic:
+
+```text
+DataValidator
+    ├── validate patient ids
+    ├── validate gender
+    ├── validate dates
+    └── validate phones
+```
+
+we want:
+
+```text
+ValidationEngine
+        │
+        ├── PatientIdRule
+        ├── GenderRule
+        ├── DateOfBirthRule
+        ├── PhoneNumberRule
+        └── ...
+```
+
+Notice something important.
+
+The validator no longer knows _how_ to validate.
+
+It only coordinates the rules.
+
+This follows the **Open/Closed Principle**.
+
+Later we add:
+
+```
+NationalIdRule
+```
+
+without modifying `DataValidator`.
+
+---
+
+# Step 1. Create the rules package
+
+Create this directory:
+
+```text
+src/
+└── validate/
+    └── rules/
+```
+
+Inside it create:
+
+```text
+src/
+└── validate/
+    └── rules/
+        __init__.py
+        base.py
+        gender.py
+        patient_id.py
+        date_of_birth.py
+```
+
+We won't create `phone.py` yet because we'll dedicate the next sprint to it.
+
+---
+
+# Step 2. Create the base rule
+
+Create
+
+```text
+src/validate/rules/base.py
+```
+
+Add:
+
+```python
+from abc import ABC, abstractmethod
+
+import pandas as pd
+
+
+class ValidationRule(ABC):
+    """Base class for all validation rules."""
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """Human-readable rule name."""
+
+    @abstractmethod
+    def check(self, dataframe: pd.DataFrame) -> pd.Series:
+        """
+        Return a boolean mask.
+
+        True means the row violates this rule.
+        """
+```
+
+---
+
+## Why return a boolean mask?
+
+Suppose we have
+
+| patient | gender  |
+| ------- | ------- |
+| Alice   | Female  |
+| John    | Unknown |
+| David   | Male    |
+
+The rule returns
+
+```python
+False
+True
+False
+```
+
+meaning
+
+```
+Only row 2 failed.
+```
+
+This is much faster than looping row by row.
+
+Pandas is optimized for vectorized operations like this.
+
+---
+
+# Step 3. Create the first rule
+
+Create
+
+```text
+src/validate/rules/gender.py
+```
+
+Add:
+
+```python
+import pandas as pd
+
+from src.validate.rules.base import ValidationRule
+
+
+class GenderRule(ValidationRule):
+
+    @property
+    def name(self):
+        return "Invalid gender"
+
+    def check(self, dataframe: pd.DataFrame):
+
+        return ~dataframe["gender"].isin(
+            [
+                "Male",
+                "Female",
+            ]
+        )
+```
+
+Notice how tiny this class is.
+
+One responsibility.
+
+One validation.
+
+Nothing more.
+
+---
+
+# Step 4. Patient ID rule
+
+Create
+
+```text
+src/validate/rules/patient_id.py
+```
+
+```python
+import pandas as pd
+
+from src.validate.rules.base import ValidationRule
+
+
+class PatientIdRule(ValidationRule):
+
+    @property
+    def name(self):
+        return "Missing patient ID"
+
+    def check(self, dataframe):
+
+        return dataframe["patient_id"].isna()
+```
+
+---
+
+# Step 5. Date rule
+
+Create
+
+```text
+src/validate/rules/date_of_birth.py
+```
+
+```python
+import pandas as pd
+
+from src.validate.rules.base import ValidationRule
+
+
+class DateOfBirthRule(ValidationRule):
+
+    @property
+    def name(self):
+        return "Invalid date of birth"
+
+    def check(self, dataframe):
+
+        return dataframe["date_of_birth"].isna()
+```
+
+---
+
+# Step 6. Refactor DataValidator
+
+Now open
+
+```text
+src/validate/validator.py
+```
+
+Don't rewrite everything at once.
+
+First, add a constructor.
+
+Replace your current class definition with:
+
+```python
+from src.validate.rules.gender import GenderRule
+from src.validate.rules.patient_id import PatientIdRule
+from src.validate.rules.date_of_birth import DateOfBirthRule
+
+
+class DataValidator:
+
+    def __init__(self):
+
+        self.rules = [
+            PatientIdRule(),
+            GenderRule(),
+            DateOfBirthRule(),
+        ]
+```
+
+Leave the rest of the file untouched for the moment.
+
+Run the project.
+
+It should still import correctly.
+
+If there are import errors, fix those before continuing.
+
+---
+
+# Step 7. Commit
+
+Once you've confirmed the project still starts successfully:
+
+```bash
+git add .
+
+git commit -m "refactor(validation): introduce rule-based validation architecture"
+```
+
+Notice that we haven't changed the validation behavior yet.
+
+We've only introduced the architecture.
+
+That's intentional.
+
+Small, safe refactors are much easier to test than changing the architecture and business logic in the same commit.
+
+---
+
+## What we'll do in the next sprint
+
+The next sprint will make `DataValidator` execute those rules dynamically instead of containing hardcoded checks.
+
+After that, adding a new rule becomes as simple as:
+
+```python
+class PhoneNumberRule(ValidationRule):
+    ...
+```
+
+and registering it in the validator.
+
+No changes to the validation algorithm itself. That's one of the main benefits of this design.
+
+</details>
+
+<br/><hr/><br/>
