@@ -10,4 +10,3 @@ class ETLRunRepository:
 
     def save(self, run: ETLRun) -> None:
         self.session.add(run)
-        self.session.commit()

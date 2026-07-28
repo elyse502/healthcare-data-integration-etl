@@ -25,5 +25,3 @@ class DataLoader:
             )
 
         self.repository.save_all(patients)
-
-        self.repository.session.commit()

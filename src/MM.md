@@ -13027,5 +13027,356 @@ Specifically:
 Once those four checks pass, we'll have a solid foundation for the next phase, which will introduce a rule-based validation engine and API ingestion. That sequence will keep the project stable while continuing to add features that align closely with the ETL role you're targeting.
 
 </details>
+</details>
+</details>
+
+<br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-22 Recap...</b></summary>
+
+Perfect. I think this is the right time to slow down and improve the architecture before adding more ETL features. This is exactly what senior engineers do. They pause feature development periodically to reduce technical debt.
+
+Our goal for the next sprint is simple:
+
+> The pipeline becomes the only class responsible for database transactions.
+
+That means:
+
+- ✅ Repositories only save objects.
+- ✅ `DataLoader` only stages inserts.
+- ✅ `ETLPipeline` decides when to `commit()` or `rollback()`.
+
+This is called the **Unit of Work** pattern, and you'll see it in many production systems.
+
+---
+
+# Sprint 22: Centralize Transaction Management
+
+## Goal
+
+Current flow:
+
+```text
+ETLPipeline
+    │
+    ├── DataLoader
+    │      └── commit()
+    │
+    ├── RejectedRepository
+    │
+    └── ETLRunRepository
+```
+
+Target flow:
+
+```text
+ETLPipeline
+    │
+    ├── DataLoader
+    ├── RejectedRepository
+    ├── ETLRunRepository
+    │
+    ├── session.commit()
+    └── session.rollback()
+```
+
+Only one commit.
+
+---
+
+# Step 1. Refactor DataLoader
+
+Open:
+
+```text
+src/load/loader.py
+```
+
+You probably have something similar to this:
+
+```python
+class DataLoader:
+    ...
+
+    def load(self, dataframe):
+        self.repository.save_many(records)
+
+        self.repository.session.commit()
+```
+
+or
+
+```python
+self.session.commit()
+```
+
+### Remove the commit
+
+It should become:
+
+```python
+class DataLoader:
+    ...
+
+    def load(self, dataframe):
+        self.repository.save_many(records)
+```
+
+Nothing else.
+
+The loader should never commit.
+
+---
+
+## Why?
+
+Imagine loading one million records.
+
+The loader doesn't know whether another repository still needs to save metadata.
+
+Only the pipeline knows when the ETL job is complete.
+
+---
+
+# Step 2. Check Repositories
+
+Open:
+
+```text
+src/load/patient_repository.py
+```
+
+Look for:
+
+```python
+session.commit()
+```
+
+If you find one,
+
+delete it.
+
+The repository should only do:
+
+```python
+session.add(...)
+```
+
+or
+
+```python
+session.add_all(...)
+```
+
+---
+
+Do the same for:
+
+```text
+src/load/rejected_repository.py
+```
+
+and
+
+```text
+src/load/run_repository.py
+```
+
+None of them should call:
+
+```python
+session.commit()
+```
+
+or
+
+```python
+session.rollback()
+```
+
+Repositories only stage database changes.
+
+---
+
+# Step 3. Commit Inside ETLPipeline
+
+Now open:
+
+```text
+src/pipeline/etl_pipeline.py
+```
+
+Find this section:
+
+```python
+repository.save(run)
+
+logger.info(
+    "Pipeline completed successfully...",
+)
+```
+
+Immediately after:
+
+```python
+repository.save(run)
+```
+
+add:
+
+```python
+context.session.commit()
+```
+
+Now the flow becomes:
+
+```text
+Load valid patients
+
+↓
+
+Save rejected rows
+
+↓
+
+Save ETL run
+
+↓
+
+Commit
+```
+
+Exactly what we want.
+
+---
+
+# Step 4. Rollback
+
+Now go to the exception block.
+
+Replace:
+
+```python
+except Exception as error:
+    logger.exception(...)
+```
+
+with:
+
+```python
+except Exception as error:
+    context.session.rollback()
+
+    logger.exception(
+        "Pipeline execution failed"
+    )
+```
+
+Rollback should happen before anything else.
+
+---
+
+# Why?
+
+Imagine:
+
+```text
+Insert patients
+
+↓
+
+Insert rejected rows
+
+↓
+
+Network interruption
+
+↓
+
+Crash
+```
+
+Rollback returns the database to its previous state.
+
+Without rollback, SQLAlchemy leaves the session unusable until you explicitly roll it back.
+
+---
+
+# Step 5. Verify
+
+Run the pipeline.
+
+Expected behavior:
+
+```text
+Loading records
+
+Loaded 1 records
+
+Saving ETL run
+
+Pipeline completed successfully
+```
+
+Check PostgreSQL.
+
+All three tables should still contain data.
+
+Now intentionally create an error.
+
+For example:
+
+```python
+raise RuntimeError("Testing rollback")
+```
+
+Place it immediately before:
+
+```python
+context.session.commit()
+```
+
+Run again.
+
+Now verify:
+
+```sql
+SELECT COUNT(*) FROM patients;
+
+SELECT COUNT(*) FROM rejected_records;
+
+SELECT COUNT(*) FROM etl_runs;
+```
+
+The counts should remain exactly as they were before the run.
+
+That proves the transaction rolled back successfully.
+
+After testing, remove the temporary `raise RuntimeError(...)`.
+
+---
+
+## What comes next
+
+After this sprint, we'll start making the validation engine much more realistic.
+
+Instead of:
+
+```text
+reason = "Validation failed"
+```
+
+we'll generate row-specific reasons like:
+
+- `Invalid gender`
+- `Missing patient ID`
+- `Invalid date of birth`
+- `Phone number must contain 10 digits`
+- `Duplicate patient ID`
+
+That improvement will make the `rejected_records` table useful for data stewards and analysts, which is exactly how quarantine tables are used in real healthcare ETL pipelines.
+
+</details>
 
 <br/><hr/><br/>

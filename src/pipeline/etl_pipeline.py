@@ -170,6 +170,7 @@ class ETLPipeline:
                 )
 
                 repository.save(run)
+                context.session.commit()
                 
                 logger.info(
                     "Pipeline completed successfully. Loaded %s records.",
