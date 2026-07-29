@@ -1,14 +1,13 @@
 from abc import ABC, abstractmethod
-
 import pandas as pd
 
 
 class ValidationRule(ABC):
-    """Base class for all validation rules."""
+    """Base class for every validation rule."""
     @property
     @abstractmethod
     def name(self) -> str:
-        """Human-readable rule name."""
+        """Human-readable validation message."""
 
     @abstractmethod
     def check(self, dataframe: pd.DataFrame) -> pd.Series:

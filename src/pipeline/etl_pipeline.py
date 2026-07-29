@@ -100,15 +100,39 @@ class ETLPipeline:
         rejected = [
             RejectedRecord(
                 source_system=source_system,
-                reason="Validation failed",
+                reason=", ".join(
+                    validation.invalid_reasons.get(index, [])
+                ),
                 payload=row_to_json(row),
             )
-            for _, row in validation.invalid_data.iterrows()
+            for index, row in validation.invalid_data.iterrows()
         ]
 
         if rejected:
             repository = RejectedRecordRepository(context.session)
             repository.save_many(rejected)
+            
+    def _save_pipeline_run(
+        self,
+        context: PipelineContext,
+        source: Path,
+        source_system: str,
+        status: str,
+        error_message: str | None = None,
+    ):
+        repository = ETLRunRepository(context.session)
+
+        run = context.tracker.build(
+            source_system=source_system,
+            source_file=str(source),
+            extracted=context.extracted_records,
+            loaded=context.loaded_records,
+            duration=context.timer.total_time,
+            status=status,
+            error_message=error_message,
+        )
+
+        repository.save(run)
 
     def run(self, source: Path, source_system: str):
         logger.info("=" * 60)
@@ -158,18 +182,13 @@ class ETLPipeline:
                 
                 context.loaded_records = len(validation.valid_data)
                 
-                repository = ETLRunRepository(context.session)
-
-                run = context.tracker.build(
+                self._save_pipeline_run(
+                    context=context,
+                    source=source,
                     source_system=source_system,
-                    source_file=str(source),
-                    extracted=context.extracted_records,
-                    loaded=context.loaded_records,
-                    duration=context.timer.total_time,
                     status="SUCCESS",
                 )
-
-                repository.save(run)
+                
                 context.session.commit()
                 
                 logger.info(
@@ -184,19 +203,13 @@ class ETLPipeline:
                 context.session.rollback()
                 logger.exception("Pipeline execution failed")
 
-                repository = ETLRunRepository(context.session)
-
-                run = context.tracker.build(
+                self._save_pipeline_run(
+                    context=context,
+                    source=source,
                     source_system=source_system,
-                    source_file=str(source),
-                    extracted=0,
-                    loaded=0,
-                    duration=context.timer.total_time,
                     status="FAILED",
                     error_message=str(error),
                 )
-
-                repository.save(run)
 
                 raise
 

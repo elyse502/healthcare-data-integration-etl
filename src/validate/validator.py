@@ -19,11 +19,17 @@ class DataValidator:
         Execute every validation rule.
         """
         report = {}
+        invalid_reasons = {}
 
         invalid_mask = None
 
         for rule in self.rules:
             mask = rule.check(dataframe)
+            failed_indexes = dataframe.index[mask]
+
+            for index in failed_indexes:
+                invalid_reasons.setdefault(index, []).append(rule.name)
+                
             report[rule.name] = int(mask.sum())
 
             if invalid_mask is None:
@@ -39,4 +45,5 @@ class DataValidator:
             valid_data=valid_data,
             invalid_data=invalid_data,
             report=report,
+            invalid_reasons=invalid_reasons,
         )

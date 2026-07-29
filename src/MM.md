@@ -14293,3 +14293,882 @@ That will turn `rejected_records` into a practical data quality report rather th
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-25</b></summary>
+
+Excellent. This sprint is one of the most important in the entire project because it moves us from **record-level validation** to **rule-level diagnostics**.
+
+Right now, every rejected row is stored like this:
+
+| payload | reason            |
+| ------- | ----------------- |
+| {...}   | Validation failed |
+
+That isn't very useful.
+
+A data steward wants to know exactly **why** a record failed.
+
+After this sprint, your table will look like this:
+
+| patient_id | reason                |
+| ---------- | --------------------- |
+| P002       | Invalid gender        |
+| P003       | Invalid date of birth |
+| P004       | Missing patient ID    |
+| P005       | Invalid phone number  |
+
+This is much closer to what production ETL systems do.
+
+---
+
+# Sprint 25: Store the Exact Validation Reason
+
+## Step 1. Improve the `ValidationRule` contract
+
+Open:
+
+```text
+src/validate/rules/base.py
+```
+
+Replace the abstract class with this:
+
+```python
+from abc import ABC, abstractmethod
+
+import pandas as pd
+
+
+class ValidationRule(ABC):
+    """Base class for every validation rule."""
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """Human-readable validation message."""
+
+    @abstractmethod
+    def check(self, dataframe: pd.DataFrame) -> pd.Series:
+        """
+        Return a boolean mask.
+
+        True means the row violates this rule.
+        """
+```
+
+Nothing major changes here. We simply make it clear that `name` is the message that will eventually be stored in the database.
+
+---
+
+# Step 2. Extend `ValidationResult`
+
+Open:
+
+```text
+src/validate/result.py
+```
+
+Currently it probably looks similar to:
+
+```python
+from dataclasses import dataclass
+import pandas as pd
+
+
+@dataclass
+class ValidationResult:
+    valid_data: pd.DataFrame
+    invalid_data: pd.DataFrame
+    report: dict
+```
+
+Replace it with:
+
+```python
+from dataclasses import dataclass
+
+import pandas as pd
+
+
+@dataclass
+class ValidationResult:
+    valid_data: pd.DataFrame
+    invalid_data: pd.DataFrame
+    report: dict
+
+    invalid_reasons: dict[int, list[str]]
+```
+
+Notice the new field.
+
+---
+
+## What is `invalid_reasons`?
+
+Suppose your dataframe is
+
+| Index | Patient | Gender  | DOB |
+| ----: | ------- | ------- | --- |
+|     0 | Alice   | Female  | ✔   |
+|     1 | John    | Unknown | ✔   |
+|     2 | David   | Male    | ❌  |
+
+We want to produce
+
+```python
+{
+    1: ["Invalid gender"],
+    2: ["Invalid date of birth"],
+}
+```
+
+Later:
+
+```python
+{
+    5: [
+        "Invalid gender",
+        "Phone number too short",
+    ]
+}
+```
+
+A row may violate several rules.
+
+---
+
+# Step 3. Update `DataValidator.validate()`
+
+Open:
+
+```text
+src/validate/validator.py
+```
+
+Inside `validate()`, after
+
+```python
+report = {}
+```
+
+add
+
+```python
+invalid_reasons = {}
+```
+
+---
+
+Now find the loop:
+
+```python
+for rule in self.rules:
+```
+
+Immediately after
+
+```python
+mask = rule.check(dataframe)
+```
+
+add:
+
+```python
+failed_indexes = dataframe.index[mask]
+
+for index in failed_indexes:
+    invalid_reasons.setdefault(index, []).append(rule.name)
+```
+
+This builds the dictionary of reasons.
+
+---
+
+At the bottom of the function, update the return statement.
+
+Replace
+
+```python
+return ValidationResult(
+    valid_data=valid_data,
+    invalid_data=invalid_data,
+    report=report,
+)
+```
+
+with
+
+```python
+return ValidationResult(
+    valid_data=valid_data,
+    invalid_data=invalid_data,
+    report=report,
+    invalid_reasons=invalid_reasons,
+)
+```
+
+---
+
+# Step 4. Update `etl_pipeline.py`
+
+Open:
+
+```text
+src/pipeline/etl_pipeline.py
+```
+
+Find this block:
+
+```python
+for _, row in validation.invalid_data.iterrows():
+    rejected.append(
+        RejectedRecord(
+            source_system=source_system,
+            reason="Validation failed",
+            payload=row_to_json(row),
+        )
+    )
+```
+
+Replace it with:
+
+```python
+for index, row in validation.invalid_data.iterrows():
+
+    reasons = validation.invalid_reasons.get(index, [])
+
+    rejected.append(
+        RejectedRecord(
+            source_system=source_system,
+            reason=", ".join(reasons),
+            payload=row_to_json(row),
+        )
+    )
+```
+
+Now every rejected record receives its actual reason.
+
+<details>
+    <summary><b>Full guidance</b></summary>
+
+You're very close. The good news is that your refactor into `_save_rejected_records()` was the right move. The only thing left is to update it so it uses the new `invalid_reasons` produced by the validation engine instead of the hardcoded `"Validation failed"` string.
+
+## Replace the entire `_save_rejected_records()` method
+
+Replace this:
+
+```python
+def _save_rejected_records(
+    self,
+    validation,
+    source_system: str,
+    context: PipelineContext,
+) -> None:
+    """Persist invalid records produced during validation."""
+    rejected = [
+        RejectedRecord(
+            source_system=source_system,
+            reason="Validation failed",
+            payload=row_to_json(row),
+        )
+        for _, row in validation.invalid_data.iterrows()
+    ]
+
+    if rejected:
+        repository = RejectedRecordRepository(context.session)
+        repository.save_many(rejected)
+```
+
+with this:
+
+```python
+def _save_rejected_records(
+    self,
+    validation,
+    source_system: str,
+    context: PipelineContext,
+) -> None:
+    """Persist invalid records produced during validation."""
+    rejected = []
+
+    for index, row in validation.invalid_data.iterrows():
+
+        reasons = validation.invalid_reasons.get(index, [])
+
+        rejected.append(
+            RejectedRecord(
+                source_system=source_system,
+                reason=", ".join(reasons),
+                payload=row_to_json(row),
+            )
+        )
+
+    if rejected:
+        repository = RejectedRecordRepository(context.session)
+        repository.save_many(rejected)
+```
+
+Nothing else in `run()` changes.
+
+---
+
+## An even better refactor
+
+Since we're trying to make this look like production code, I would take it one step further.
+
+The `append()` inside the loop is a bit verbose. A list comprehension is cleaner and more Pythonic.
+
+Replace the method above with:
+
+```python
+def _save_rejected_records(
+    self,
+    validation,
+    source_system: str,
+    context: PipelineContext,
+) -> None:
+    """Persist invalid records produced during validation."""
+
+    rejected = [
+        RejectedRecord(
+            source_system=source_system,
+            reason=", ".join(
+                validation.invalid_reasons.get(index, [])
+            ),
+            payload=row_to_json(row),
+        )
+        for index, row in validation.invalid_data.iterrows()
+    ]
+
+    if rejected:
+        repository = RejectedRecordRepository(context.session)
+        repository.save_many(rejected)
+```
+
+I prefer this version because:
+
+- It has fewer lines.
+- It avoids manually calling `append()`.
+- It expresses "transform every invalid row into a `RejectedRecord`" very clearly.
+
+---
+
+## I also noticed one more improvement
+
+Your `run()` method currently has:
+
+```python
+repository = ETLRunRepository(context.session)
+
+run = context.tracker.build(
+    ...
+)
+
+repository.save(run)
+```
+
+The same pattern appears again in the `except` block.
+
+That duplication is a good candidate for another private method.
+
+For example:
+
+```python
+def _save_pipeline_run(
+    self,
+    context: PipelineContext,
+    source: Path,
+    source_system: str,
+    status: str,
+    error_message: str | None = None,
+):
+    repository = ETLRunRepository(context.session)
+
+    run = context.tracker.build(
+        source_system=source_system,
+        source_file=str(source),
+        extracted=context.extracted_records,
+        loaded=context.loaded_records,
+        duration=context.timer.total_time,
+        status=status,
+        error_message=error_message,
+    )
+
+    repository.save(run)
+```
+
+Then your `run()` method becomes much shorter.
+
+Success case:
+
+```python
+self._save_pipeline_run(
+    context=context,
+    source=source,
+    source_system=source_system,
+    status="SUCCESS",
+)
+```
+
+Failure case:
+
+```python
+self._save_pipeline_run(
+    context=context,
+    source=source,
+    source_system=source_system,
+    status="FAILED",
+    error_message=str(error),
+)
+```
+
+This keeps `run()` focused on orchestrating the ETL workflow rather than handling persistence details.
+
+At this point, your `ETLPipeline` is starting to look like a real orchestration service, with each helper method responsible for one stage of the pipeline. That's exactly the direction you want before moving on to the `PhoneNumberRule` and additional validation rules.
+
+</details>
+
+---
+
+# Step 5. Test
+
+Use your existing CSV:
+
+```csv
+Patient ID,Name,Gender,DOB,Phone,District
+P001,Alice,Female,1999-01-15,0788,Gasabo
+P002,John,Unknown,1999-02-20,0788,Kicukiro
+P003,David,Male,,0788,Huye
+```
+
+Expected `rejected_records`:
+
+| patient_id | reason                |
+| ---------- | --------------------- |
+| P002       | Invalid gender        |
+| P003       | Invalid date of birth |
+
+Later, when we add phone validation, you should see:
+
+| patient_id | reason                                                     |
+| ---------- | ---------------------------------------------------------- |
+| P002       | Invalid gender, Phone number must contain 10 digits        |
+| P003       | Invalid date of birth, Phone number must contain 10 digits |
+
+No changes to the pipeline will be needed. The rule engine handles it automatically.
+
+---
+
+# Step 6. Add a Test
+
+Open:
+
+```text
+tests/test_validator.py
+```
+
+After your existing assertions, add:
+
+```python
+assert result.invalid_reasons[1] == ["Invalid gender"]
+assert result.invalid_reasons[2] == ["Invalid date of birth"]
+```
+
+This verifies that the validator reports the exact reason for each rejected row.
+
+Run:
+
+```bash
+pytest
+```
+
+Everything should still pass.
+
+<details>
+    <summary><b>More clarity</b></summary>
+
+This is actually a good sign. Your validation engine is working correctly. The problem is with the test expectations, not the validator.
+
+Let's walk through it.
+
+## Why the test is failing
+
+Your test data is:
+
+```python
+dataframe = pd.DataFrame(
+    {
+        "patient_id": ["P001", None],
+        "gender": ["Male", "Unknown"],
+        "date_of_birth": [
+            "1999-01-15",
+            None,
+        ],
+    }
+)
+```
+
+This becomes:
+
+| Index | patient_id | gender  | date_of_birth |
+| ----: | ---------- | ------- | ------------- |
+|     0 | P001       | Male    | 1999-01-15    |
+|     1 | None       | Unknown | NaT           |
+
+Now let's evaluate every rule.
+
+### PatientIdRule
+
+```python
+return dataframe["patient_id"].isna()
+```
+
+Result:
+
+```text
+False
+True
+```
+
+---
+
+### GenderRule
+
+```python
+return ~dataframe["gender"].isin(["Male", "Female"])
+```
+
+Result:
+
+```text
+False
+True
+```
+
+---
+
+### DateOfBirthRule
+
+```python
+return dataframe["date_of_birth"].isna()
+```
+
+Result:
+
+```text
+False
+True
+```
+
+---
+
+All three rules fail on the same row.
+
+So your validator correctly builds:
+
+```python
+result.invalid_reasons
+```
+
+as
+
+```python
+{
+    1: [
+        "Missing patient ID",
+        "Invalid gender",
+        "Invalid date of birth",
+    ]
+}
+```
+
+That is exactly what we designed it to do.
+
+---
+
+## Why your assertion fails
+
+You wrote:
+
+```python
+assert result.invalid_reasons[1] == ["Invalid gender"]
+```
+
+But the actual value is
+
+```python
+[
+    "Missing patient ID",
+    "Invalid gender",
+    "Invalid date of birth",
+]
+```
+
+Those aren't equal, so pytest fails.
+
+---
+
+# Option 1 (Recommended)
+
+Check the complete list.
+
+Replace:
+
+```python
+assert result.invalid_reasons[1] == ["Invalid gender"]
+assert result.invalid_reasons[2] == ["Invalid date of birth"]
+```
+
+with:
+
+```python
+assert result.invalid_reasons[1] == [
+    "Missing patient ID",
+    "Invalid gender",
+    "Invalid date of birth",
+]
+```
+
+Also notice something else:
+
+There is **no index 2**.
+
+Your DataFrame only has rows:
+
+```text
+0
+1
+```
+
+So this assertion is incorrect:
+
+```python
+assert result.invalid_reasons[2] == ...
+```
+
+There is no row with index `2`.
+
+---
+
+# Option 2 (Even Better)
+
+Instead of checking the entire list, check that each expected reason is present.
+
+```python
+reasons = result.invalid_reasons[1]
+
+assert "Missing patient ID" in reasons
+assert "Invalid gender" in reasons
+assert "Invalid date of birth" in reasons
+```
+
+I actually prefer this approach because it makes the test less brittle. If you later add another validation rule, such as `PhoneNumberRule`, the test will still pass as long as those three reasons are present.
+
+---
+
+# Even Better Test Data
+
+Right now, one row violates every rule.
+
+That's not ideal because you're testing several things at once.
+
+I'd rewrite the test data like this:
+
+```python
+dataframe = pd.DataFrame(
+    {
+        "patient_id": [
+            "P001",
+            None,
+            "P003",
+            "P004",
+        ],
+        "gender": [
+            "Male",
+            "Male",
+            "Unknown",
+            "Female",
+        ],
+        "date_of_birth": [
+            "1999-01-15",
+            "2000-01-01",
+            "1998-05-10",
+            None,
+        ],
+    }
+)
+```
+
+Now each row has exactly one problem:
+
+| Index | Problem               |
+| ----: | --------------------- |
+|     0 | Valid                 |
+|     1 | Missing patient ID    |
+|     2 | Invalid gender        |
+|     3 | Invalid date of birth |
+
+Then your assertions become much clearer:
+
+```python
+assert result.invalid_reasons[1] == ["Missing patient ID"]
+assert result.invalid_reasons[2] == ["Invalid gender"]
+assert result.invalid_reasons[3] == ["Invalid date of birth"]
+```
+
+I recommend this second dataset because each test case isolates a single validation rule. That's a common testing practice and makes failures much easier to diagnose.
+
+---
+
+<details>
+    <summary><b>Refined one</b></summary>
+
+Almost. There's one assertion that also needs to change.
+
+Your new dataset has **4 rows**:
+
+| Index | Status                |
+| ----: | --------------------- |
+|     0 | Valid                 |
+|     1 | Missing patient ID    |
+|     2 | Invalid gender        |
+|     3 | Invalid date of birth |
+
+That means:
+
+- Valid rows = **1** ✅
+- Invalid rows = **3**, not **1**.
+
+So this assertion:
+
+```python
+assert len(result.invalid_data) == 1
+```
+
+will fail.
+
+## I would write the test like this
+
+```python
+import pandas as pd
+
+from src.validate.validator import DataValidator
+
+
+def test_validation_counts():
+    dataframe = pd.DataFrame(
+        {
+            "patient_id": [
+                "P001",
+                None,
+                "P003",
+                "P004",
+            ],
+            "gender": [
+                "Male",
+                "Male",
+                "Unknown",
+                "Female",
+            ],
+            "date_of_birth": [
+                "1999-01-15",
+                "2000-01-01",
+                "1998-05-10",
+                None,
+            ],
+        }
+    )
+
+    dataframe["date_of_birth"] = pd.to_datetime(
+        dataframe["date_of_birth"],
+        errors="coerce",
+    )
+
+    validator = DataValidator()
+
+    result = validator.validate(dataframe)
+
+    assert result.report["Missing patient ID"] == 1
+    assert result.report["Invalid gender"] == 1
+    assert result.report["Invalid date of birth"] == 1
+
+    assert len(result.valid_data) == 1
+    assert len(result.invalid_data) == 3
+
+    assert result.invalid_reasons[1] == [
+        "Missing patient ID",
+    ]
+
+    assert result.invalid_reasons[2] == [
+        "Invalid gender",
+    ]
+
+    assert result.invalid_reasons[3] == [
+        "Invalid date of birth",
+    ]
+```
+
+## Why I prefer this test
+
+This is a much stronger unit test because each invalid row tests exactly one rule.
+
+Previously, one row violated three rules at once:
+
+| Row | Missing ID | Invalid Gender | Invalid DOB |
+| --- | ---------- | -------------- | ----------- |
+| 1   | ✅         | ✅             | ✅          |
+
+If the test failed, you had to investigate which rule caused it.
+
+Now each row has a single responsibility:
+
+| Row | What it tests         |
+| --- | --------------------- |
+| 0   | Valid record          |
+| 1   | Missing patient ID    |
+| 2   | Invalid gender        |
+| 3   | Invalid date of birth |
+
+This makes failures much easier to understand and maintain.
+
+### One small improvement
+
+I would also add these assertions to verify that the validator splits the data correctly:
+
+```python
+assert result.valid_data.iloc[0]["patient_id"] == "P001"
+
+assert set(result.invalid_data["patient_id"].fillna("MISSING")) == {
+    "MISSING",
+    "P003",
+    "P004",
+}
+```
+
+These assertions confirm not only the counts but also that the correct records ended up in the valid and invalid datasets. That's the sort of detail that makes unit tests more robust and helps catch regressions if the validation logic changes later.
+
+</details>
+
+</details>
+
+---
+
+## Why this matters
+
+At this point, you've built a validation engine that separates concerns cleanly:
+
+- Rules decide **whether** a row is valid.
+- The validator aggregates results.
+- The pipeline stores rejected rows.
+- The database records exactly **why** each row failed.
+
+That's a solid design and one you'd be comfortable explaining in an interview.
+
+### Next Sprint
+
+We'll implement `PhoneNumberRule`, including normalization and Rwanda-specific validation. That will demonstrate how easily new validation rules plug into the engine without changing the validator's core logic.
+
+</details>
+
+<br/><hr/><br/>
