@@ -14,22 +14,27 @@ class DataValidator:
             DateOfBirthRule(),
         ]
 
-    def validate(self, dataframe: pd.DataFrame) -> dict:
-        valid_mask = (
-            dataframe["patient_id"].notna()
-            & dataframe["gender"].isin(["Male", "Female"])
-            & dataframe["date_of_birth"].notna()
-        )
-        
-        valid_data = dataframe[valid_mask].copy()
-        invalid_data = dataframe[~valid_mask].copy()
-        
-        report = {
-            "missing_patient_ids": dataframe["patient_id"].isna().sum(),
-            "invalid_genders": (~dataframe["gender"].isin(["Male", "Female"])).sum(),
-            "invalid_dates": dataframe["date_of_birth"].isna().sum(),
-        }
-        
+    def validate(self, dataframe):
+        """
+        Execute every validation rule.
+        """
+        report = {}
+
+        invalid_mask = None
+
+        for rule in self.rules:
+            mask = rule.check(dataframe)
+            report[rule.name] = int(mask.sum())
+
+            if invalid_mask is None:
+                invalid_mask = mask
+            else:
+                invalid_mask |= mask
+
+        valid_data = dataframe.loc[~invalid_mask].copy()
+
+        invalid_data = dataframe.loc[invalid_mask].copy()
+
         return ValidationResult(
             valid_data=valid_data,
             invalid_data=invalid_data,

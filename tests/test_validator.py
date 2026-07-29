@@ -1,5 +1,4 @@
 import pandas as pd
-
 from src.validate.validator import DataValidator
 
 
@@ -24,8 +23,8 @@ def test_validation_counts():
 
     result = validator.validate(dataframe)
 
-    assert result.report["missing_patient_ids"] == 1
-    assert result.report["invalid_genders"] == 1
-    assert result.report["invalid_dates"] == 1
+    assert result.report["Missing patient ID"] == 1
+    assert result.report["Invalid gender"] == 1
+    assert result.report["Invalid date of birth"] == 1
     assert len(result.valid_data) == 1
     assert len(result.invalid_data) == 1

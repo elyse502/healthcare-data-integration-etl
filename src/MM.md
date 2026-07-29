@@ -13971,3 +13971,325 @@ No changes to the validation algorithm itself. That's one of the main benefits o
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-24</b></summary>
+
+Perfect. This sprint is where the architecture starts paying off. We already created the rule classes. Now we're going to make the validator execute them automatically.
+
+After this sprint, adding a new validation rule will take about 20 lines of code instead of modifying a large validator.
+
+---
+
+# Sprint 24: Make `DataValidator` Execute Rules
+
+## Goal
+
+Instead of:
+
+```text
+validate patient ids
+
+↓
+
+validate genders
+
+↓
+
+validate dates
+```
+
+hardcoded inside `DataValidator`, we'll loop through the registered rules.
+
+---
+
+# Step 1. Open `src/validate/validator.py`
+
+You'll probably have something similar to:
+
+```python
+missing_patient_ids = ...
+
+invalid_genders = ...
+
+invalid_dates = ...
+```
+
+We're going to replace almost all of that.
+
+---
+
+# Step 2. Import `ValidationResult`
+
+At the top, keep or add:
+
+```python
+from src.validate.result import ValidationResult
+```
+
+---
+
+# Step 3. Replace `validate()`
+
+Replace your current `validate()` implementation with this:
+
+```python
+def validate(self, dataframe):
+    """
+    Execute every validation rule.
+    """
+
+    report = {}
+
+    invalid_mask = None
+
+    for rule in self.rules:
+
+        mask = rule.check(dataframe)
+
+        report[rule.name] = int(mask.sum())
+
+        if invalid_mask is None:
+            invalid_mask = mask
+        else:
+            invalid_mask |= mask
+
+    valid_data = dataframe.loc[~invalid_mask].copy()
+
+    invalid_data = dataframe.loc[invalid_mask].copy()
+
+    return ValidationResult(
+        valid_data=valid_data,
+        invalid_data=invalid_data,
+        report=report,
+    )
+```
+
+Don't worry if it looks unfamiliar. Let's break it down.
+
+---
+
+# Step 4. Understand `invalid_mask`
+
+Suppose your data is:
+
+| Patient | Gender  | DOB |
+| ------- | ------- | --- |
+| Alice   | Female  | ✔   |
+| John    | Unknown | ✔   |
+| David   | Male    | ❌  |
+
+### `GenderRule`
+
+returns
+
+```python
+False
+True
+False
+```
+
+---
+
+### `DateOfBirthRule`
+
+returns
+
+```python
+False
+False
+True
+```
+
+---
+
+Now this line:
+
+```python
+invalid_mask |= mask
+```
+
+produces
+
+```python
+False
+True
+True
+```
+
+Meaning:
+
+- Alice is valid.
+- John is invalid.
+- David is invalid.
+
+No loops over rows are needed.
+
+This is one reason Pandas performs well for ETL.
+
+---
+
+# Step 5. Update the report
+
+Notice we changed this:
+
+Previously:
+
+```python
+report["invalid_dates"] = ...
+```
+
+Now:
+
+```python
+report[rule.name] = int(mask.sum())
+```
+
+The report automatically becomes:
+
+```python
+{
+    "Missing patient ID": 0,
+    "Invalid gender": 1,
+    "Invalid date of birth": 2,
+}
+```
+
+Now every new rule appears automatically.
+
+---
+
+# Step 6. Run the pipeline
+
+Run:
+
+```bash
+py main.py
+```
+
+Your validation report should now look like:
+
+```text
+Validation Report
+
+Missing patient ID : 0
+
+Invalid gender : 1
+
+Invalid date of birth : 1
+```
+
+Notice we didn't modify `ValidationReport`.
+
+It simply prints whatever dictionary it receives.
+
+---
+
+# Step 7. Update the validator test
+
+Open:
+
+```text
+tests/test_validator.py
+```
+
+Replace:
+
+```python
+assert result.report["missing_patient_ids"] == 1
+```
+
+with:
+
+```python
+assert result.report["Missing patient ID"] == 1
+```
+
+Likewise:
+
+Replace
+
+```python
+assert result.report["invalid_genders"] == 1
+```
+
+with
+
+```python
+assert result.report["Invalid gender"] == 1
+```
+
+Replace
+
+```python
+assert result.report["invalid_dates"] == 1
+```
+
+with
+
+```python
+assert result.report["Invalid date of birth"] == 1
+```
+
+Also keep:
+
+```python
+assert len(result.valid_data) == 1
+assert len(result.invalid_data) == 1
+```
+
+These assertions verify that the validator is correctly splitting the dataset.
+
+---
+
+# Step 8. Run the tests
+
+Run:
+
+```bash
+pytest
+```
+
+Everything should pass.
+
+---
+
+# Why this is a significant improvement
+
+At the beginning of the project, adding a validation rule required editing the validator itself.
+
+Now adding a rule only requires:
+
+1. Creating a new class.
+2. Registering it in `self.rules`.
+
+The validation algorithm never changes.
+
+That's a common pattern in production ETL systems because validation requirements evolve over time.
+
+---
+
+## Next Sprint
+
+The next sprint is one of my favorites because it makes the quarantine table much more useful.
+
+Instead of every rejected row having:
+
+```text
+Validation failed
+```
+
+each row will include its specific reason, such as:
+
+```text
+Invalid gender
+Missing patient ID
+Invalid date of birth
+Phone number must contain 10 digits
+```
+
+That will turn `rejected_records` into a practical data quality report rather than just a storage table for invalid rows.
+
+</details>
+
+<br/><hr/><br/>
