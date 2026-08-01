@@ -2,6 +2,7 @@ import pandas as pd
 from src.validate.rules.gender import GenderRule
 from src.validate.rules.patient_id import PatientIdRule
 from src.validate.rules.date_of_birth import DateOfBirthRule
+from src.validate.rules.phone import PhoneNumberRule
 from src.validate.result import ValidationResult
 
 
@@ -12,6 +13,7 @@ class DataValidator:
             PatientIdRule(),
             GenderRule(),
             DateOfBirthRule(),
+            PhoneNumberRule(),
         ]
 
     def validate(self, dataframe):

@@ -15172,3 +15172,342 @@ We'll implement `PhoneNumberRule`, including normalization and Rwanda-specific v
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-26</b></summary>
+
+Perfect. I think this is the best next sprint because it completes one of the biggest missing pieces in our data quality engine.
+
+After this sprint, your validator will start looking much more like what you'd find in a real health information system.
+
+---
+
+# Sprint 26: Phone Number Validation
+
+## Goal
+
+Introduce a dedicated `PhoneNumberRule`.
+
+After this sprint, we'll validate:
+
+- Missing phone number
+- Too short
+- Too long
+- Invalid characters
+- Rwanda phone number format
+
+We'll also produce meaningful rejection reasons like:
+
+```text
+Invalid phone number
+```
+
+Later we'll make the message even more specific ("Phone number too short", etc.).
+
+---
+
+# Step 1. Create the rule
+
+Create:
+
+```text
+src/validate/rules/phone.py
+```
+
+Add:
+
+```python
+import pandas as pd
+
+from src.validate.rules.base import ValidationRule
+
+
+class PhoneNumberRule(ValidationRule):
+    """Validates Rwanda phone numbers."""
+
+    @property
+    def name(self) -> str:
+        return "Invalid phone number"
+
+    def check(
+        self,
+        dataframe: pd.DataFrame,
+    ) -> pd.Series:
+
+        phone = dataframe["phone_number"].fillna("")
+
+        return ~phone.str.fullmatch(
+            r"(07\d{8}|2507\d{8})"
+        )
+```
+
+---
+
+## Why this regex?
+
+We want to accept both formats.
+
+Local format
+
+```text
+0788123456
+```
+
+International format
+
+```text
+250788123456
+```
+
+The regex
+
+```text
+07\d{8}
+```
+
+means
+
+```text
+07
+
++
+
+8 digits
+```
+
+Example
+
+```text
+0788123456
+```
+
+Exactly 10 digits.
+
+---
+
+Second format
+
+```text
+2507\d{8}
+```
+
+means
+
+```text
+2507
+
++
+
+8 digits
+```
+
+Example
+
+```text
+250788123456
+```
+
+Exactly 12 digits.
+
+---
+
+# Step 2. Register the rule
+
+Open
+
+```text
+src/validate/validator.py
+```
+
+Import
+
+```python
+from src.validate.rules.phone import PhoneNumberRule
+```
+
+Then update
+
+```python
+self.rules = [
+```
+
+to
+
+```python
+self.rules = [
+    PatientIdRule(),
+    GenderRule(),
+    DateOfBirthRule(),
+    PhoneNumberRule(),
+]
+```
+
+Done.
+
+No other code changes.
+
+That's exactly why we built the rule engine.
+
+---
+
+# Step 3. Update the validator test
+
+Open
+
+```text
+tests/test_validator.py
+```
+
+We'll improve the test data.
+
+Replace the dataframe with:
+
+```python
+dataframe = pd.DataFrame(
+    {
+        "patient_id": [
+            "P001",
+            None,
+            "P003",
+            "P004",
+            "P005",
+        ],
+        "gender": [
+            "Male",
+            "Male",
+            "Unknown",
+            "Female",
+            "Female",
+        ],
+        "date_of_birth": [
+            "1999-01-15",
+            "2000-01-01",
+            "1998-05-10",
+            None,
+            "1995-06-01",
+        ],
+        "phone_number": [
+            "0788123456",
+            "0788123456",
+            "0788123456",
+            "0788123456",
+            "12345",
+        ],
+    }
+)
+```
+
+Now every rule has exactly one failing row.
+
+---
+
+# Step 4. Update assertions
+
+Add
+
+```python
+assert result.report["Invalid phone number"] == 1
+```
+
+Update
+
+```python
+assert len(result.invalid_data) == 4
+```
+
+because now four records are invalid.
+
+Then add
+
+```python
+assert result.invalid_reasons[4] == [
+    "Invalid phone number",
+]
+```
+
+---
+
+# Step 5. Test the pipeline
+
+Create a CSV like this:
+
+```csv
+Patient ID,Name,Gender,DOB,Phone,District
+P001,Alice,Female,1999-01-15,0788123456,Gasabo
+P002,John,Male,1999-02-20,250788123456,Kicukiro
+P003,David,Male,2000-03-15,12345,Huye
+P004,Eric,Female,1998-01-01,07ABC12345,Musanze
+P005,Jane,Female,1997-06-12,,Rubavu
+```
+
+Expected results:
+
+| Patient | Result   |
+| ------- | -------- |
+| P001    | Valid    |
+| P002    | Valid    |
+| P003    | Rejected |
+| P004    | Rejected |
+| P005    | Rejected |
+
+The rejected records table should contain:
+
+| Patient | Reason               |
+| ------- | -------------------- |
+| P003    | Invalid phone number |
+| P004    | Invalid phone number |
+| P005    | Invalid phone number |
+
+---
+
+# What we've achieved
+
+Notice how little we changed:
+
+- One new class.
+- One import.
+- One line in `self.rules`.
+
+Everything else worked automatically.
+
+That's exactly what we wanted when we refactored to a rule engine.
+
+---
+
+# Sprint 27 Preview
+
+The next sprint will make the validator even smarter.
+
+Instead of:
+
+```text
+Invalid phone number
+```
+
+we'll identify the exact cause:
+
+```text
+Phone number is missing
+```
+
+```text
+Phone number contains letters
+```
+
+```text
+Phone number too short
+```
+
+```text
+Phone number too long
+```
+
+```text
+Invalid Rwanda prefix
+```
+
+This is the kind of feedback data stewards rely on to correct records efficiently. It also demonstrates a more advanced validation design because each rejected record carries precise, actionable information instead of a generic error.
+
+</details>
+
+<br/><hr/><br/>
