@@ -16089,3 +16089,346 @@ We'll implement a reusable **DuplicatePatientIdRule**, which detects duplicate I
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-28</b></summary>
+
+Excellent. This is one of the most important validation rules you'll build. In fact, if I were interviewing someone for a Python ETL role and they mentioned this project, I'd almost certainly ask how they handled duplicate records.
+
+There are two different kinds of duplicates that ETL engineers deal with:
+
+1. **Duplicates inside the incoming file** (our next sprint)
+2. **Duplicates already in the database** (which we've already handled using PostgreSQL upserts)
+
+Many junior developers confuse these two. By implementing both, you'll have a strong interview answer.
+
+---
+
+# Sprint 28: DuplicatePatientIdRule
+
+## Goal
+
+Reject duplicate patient IDs that appear in the same source file before loading.
+
+For example:
+
+| patient_id | name  |
+| ---------- | ----- |
+| P001       | Alice |
+| P002       | John  |
+| P001       | David |
+
+Even though PostgreSQL upsert would overwrite the first `P001`, we don't want that.
+
+We want both rows rejected because the source file itself is inconsistent.
+
+---
+
+# Step 1. Create the rule
+
+Create:
+
+```text
+src/validate/rules/duplicate_patient.py
+```
+
+Add:
+
+```python
+import pandas as pd
+
+from src.validate.rules.base import ValidationRule
+
+
+class DuplicatePatientIdRule(ValidationRule):
+    """Detect duplicate patient IDs within the incoming dataset."""
+
+    @property
+    def name(self) -> str:
+        return "Duplicate patient ID"
+
+    def check(
+        self,
+        dataframe: pd.DataFrame,
+    ) -> pd.Series:
+        return dataframe["patient_id"].duplicated(
+            keep=False,
+        )
+```
+
+---
+
+## Why `keep=False`?
+
+Pandas gives us three options.
+
+### Example
+
+| Row | Patient ID |
+| --: | ---------- |
+|   0 | P001       |
+|   1 | P002       |
+|   2 | P001       |
+
+### `keep="first"`
+
+```python
+duplicated()
+```
+
+Result:
+
+```text
+False
+False
+True
+```
+
+Only the second occurrence is marked.
+
+---
+
+### `keep="last"`
+
+```python
+duplicated(keep="last")
+```
+
+Result:
+
+```text
+True
+False
+False
+```
+
+Only the first occurrence is marked.
+
+---
+
+### `keep=False`
+
+```python
+duplicated(keep=False)
+```
+
+Result:
+
+```text
+True
+False
+True
+```
+
+Both records are marked as invalid.
+
+This is exactly what we want in ETL.
+
+---
+
+# Step 2. Register the rule
+
+Open:
+
+```text
+src/validate/validator.py
+```
+
+Import:
+
+```python
+from src.validate.rules.duplicate_patient import DuplicatePatientIdRule
+```
+
+Then update your rules list:
+
+```python
+self.rules = [
+    PatientIdRule(),
+    DuplicatePatientIdRule(),
+    GenderRule(),
+    DateOfBirthRule(),
+    PhoneNumberRule(),
+]
+```
+
+I recommend putting it immediately after `PatientIdRule` because duplicate checking only makes sense if a patient ID exists.
+
+---
+
+# Step 3. Update the report test
+
+Open:
+
+```text
+tests/test_validator.py
+```
+
+Modify the dataframe:
+
+```python
+"patient_id": [
+    "P001",
+    None,
+    "P003",
+    "P004",
+    "P001",
+],
+```
+
+Notice what happened:
+
+Row 0
+
+```text
+P001
+```
+
+Row 4
+
+```text
+P001
+```
+
+Now the validator should reject both.
+
+---
+
+# Step 4. Update expectations
+
+Since we introduced one duplicate pair:
+
+```python
+assert result.report["Duplicate patient ID"] == 2
+```
+
+Notice:
+
+Not 1.
+
+There are **two invalid rows**.
+
+---
+
+# Step 5. Update valid/invalid counts
+
+Previously:
+
+```python
+assert len(result.valid_data) == 1
+```
+
+Now:
+
+Row 0 is invalid.
+
+Row 4 is invalid.
+
+Only rows 1, 2 and 3 were already invalid.
+
+That means:
+
+```python
+assert len(result.valid_data) == 0
+assert len(result.invalid_data) == 5
+```
+
+Every row now violates at least one rule.
+
+---
+
+# Step 6. Update issue assertions
+
+Because row 0 now has a duplicate:
+
+```python
+assert issues_by_row[0] == [
+    "Duplicate patient ID",
+]
+```
+
+Row 4 now has two problems:
+
+- Duplicate patient ID
+- Invalid phone number
+
+So write:
+
+```python
+assert issues_by_row[4] == [
+    "Duplicate patient ID",
+    "Invalid phone number",
+]
+```
+
+Notice something interesting.
+
+Our validator naturally accumulates multiple issues for the same row without any changes to its core logic. That's the advantage of the `ValidationIssue` model we introduced earlier.
+
+---
+
+# Step 7. Test with a CSV
+
+Use this sample:
+
+```csv
+Patient ID,Name,Gender,DOB,Phone,District
+P001,Alice,Female,1999-01-15,0788123456,Gasabo
+P002,John,Male,1999-02-20,250788123456,Kicukiro
+P001,David,Male,1998-03-12,0788555666,Huye
+P004,Eric,Female,1998-01-01,12345,Musanze
+```
+
+Expected outcome:
+
+| Patient ID   | Status   | Reason               |
+| ------------ | -------- | -------------------- |
+| P001 (Alice) | Rejected | Duplicate patient ID |
+| P002         | Loaded   | Valid                |
+| P001 (David) | Rejected | Duplicate patient ID |
+| P004         | Rejected | Invalid phone number |
+
+Only one record reaches PostgreSQL.
+
+---
+
+# Step 8. Why this matters in production
+
+Imagine a hospital exports today's patients:
+
+```text
+P1001
+P1002
+P1001
+```
+
+If you rely only on PostgreSQL upserts:
+
+- The first `P1001` is inserted.
+- The second `P1001` updates it.
+
+You've silently lost one version of the data.
+
+By rejecting duplicate IDs before loading, you force the source system owner to correct the file instead of masking a data quality issue.
+
+---
+
+## What comes next
+
+After this sprint, the validation engine will cover many of the most common production checks:
+
+- ✅ Missing patient ID
+- ✅ Duplicate patient ID
+- ✅ Invalid gender
+- ✅ Invalid date of birth
+- ✅ Invalid phone number
+- ✅ Multiple validation issues per record
+- ✅ Valid and rejected record separation
+- ✅ Rejected record persistence
+- ✅ Execution history tracking
+
+The next major milestone will shift from **data validation** to **pipeline orchestration**, where we'll introduce configuration-driven pipelines, multiple source systems, scheduling with Airflow, and production monitoring. Those are the topics that align closely with the ETL responsibilities described in the job you're targeting.
+
+</details>
+
+<br/><hr/><br/>

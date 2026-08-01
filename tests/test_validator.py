@@ -21,7 +21,7 @@ def test_validation_counts():
                 None,
                 "P003",
                 "P004",
-                "P005",
+                "P001",
             ],
             "gender": [
                 "Male",
@@ -62,31 +62,23 @@ def test_validation_counts():
     assert result.report["Invalid gender"] == 1
     assert result.report["Invalid date of birth"] == 1
     assert result.report["Invalid phone number"] == 1
+    assert result.report["Duplicate patient ID"] == 2
 
-    assert len(result.valid_data) == 1
-    assert len(result.invalid_data) == 4
+    assert len(result.valid_data) == 0
+    assert len(result.invalid_data) == 5
 
-    assert issues_by_row[1] == [
-        "Missing patient ID",
-    ]
-
-    assert issues_by_row[2] == [
-        "Invalid gender",
-    ]
-
-    assert issues_by_row[3] == [
-        "Invalid date of birth",
-    ]
-
+    assert issues_by_row[0] == ["Duplicate patient ID"]
+    assert issues_by_row[1] == ["Missing patient ID"]
+    assert issues_by_row[2] == ["Invalid gender"]
+    assert issues_by_row[3] == ["Invalid date of birth"]
     assert issues_by_row[4] == [
+        "Duplicate patient ID",
         "Invalid phone number",
     ]
-    
-    assert result.valid_data.iloc[0]["patient_id"] == "P001"
 
     assert set(result.invalid_data["patient_id"].fillna("MISSING")) == {
-        "MISSING",
+        "P001",
         "P003",
         "P004",
-        "P005",
+        "MISSING",
     }

@@ -1,6 +1,5 @@
 Patient ID,Name,Gender,DOB,Phone,District
 P001,Alice,Female,1999-01-15,0788123456,Gasabo
 P002,John,Male,1999-02-20,250788123456,Kicukiro
-P003,David,Male,2000-03-15,12345,Huye
-P004,Eric,Female,1998-01-01,07ABC12345,Musanze
-P005,Jane,Female,1997-06-12,,Rubavu
+P001,David,Male,1998-03-12,0788555666,Huye
+P004,Eric,Female,1998-01-01,12345,Musanze

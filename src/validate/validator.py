@@ -3,6 +3,7 @@ from src.validate.rules.gender import GenderRule
 from src.validate.rules.patient_id import PatientIdRule
 from src.validate.rules.date_of_birth import DateOfBirthRule
 from src.validate.rules.phone import PhoneNumberRule
+from src.validate.rules.duplicate_patient import DuplicatePatientIdRule
 from src.validate.result import ValidationResult
 
 
@@ -11,6 +12,7 @@ class DataValidator:
     def __init__(self):
         self.rules = [
             PatientIdRule(),
+            DuplicatePatientIdRule(),
             GenderRule(),
             DateOfBirthRule(),
             PhoneNumberRule(),
