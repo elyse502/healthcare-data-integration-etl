@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 import pandas as pd
+from src.validate.issue import ValidationIssue
 
 
 class ValidationRule(ABC):
@@ -16,3 +17,13 @@ class ValidationRule(ABC):
 
         True means the row violates this rule.
         """
+    
+    def build_issue(
+        self,
+        row_index: int,
+    ):
+        return ValidationIssue(
+            row_index=row_index,
+            rule=self.__class__.__name__,
+            message=self.name,
+        )

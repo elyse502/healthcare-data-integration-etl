@@ -15511,3 +15511,581 @@ This is the kind of feedback data stewards rely on to correct records efficientl
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-27</b></summary>
+
+Excellent. From this point onward, we're entering what I'd call the "Senior ETL Engineer" part of the project. The basic pipeline is complete. The remaining sprints focus on robustness, maintainability, observability, and production readiness.
+
+The next thing I'd improve isn't adding more validation rules. It's improving how those rules work.
+
+---
+
+# Sprint 27: Rich Validation Results
+
+## Current situation
+
+Right now every rule only returns a boolean mask.
+
+For example:
+
+```python
+return dataframe["phone_number"].isna()
+```
+
+or
+
+```python
+return ~phone.str.fullmatch(...)
+```
+
+The problem is that a boolean only tells us **whether** the row failed.
+
+It doesn't tell us **why**.
+
+---
+
+## Our goal
+
+Instead of this:
+
+```text
+PhoneNumberRule
+
+↓
+
+False
+True
+False
+True
+```
+
+we want something closer to:
+
+| Row | Error                         |
+| --- | ----------------------------- |
+| 0   | None                          |
+| 1   | Phone number too short        |
+| 2   | None                          |
+| 3   | Phone number contains letters |
+
+Notice how much richer this information is.
+
+---
+
+# Step 1. Create a ValidationIssue model
+
+Create a new file:
+
+```text
+src/validate/issue.py
+```
+
+Add:
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(slots=True)
+class ValidationIssue:
+    """Represents a single validation failure."""
+
+    row_index: int
+    rule: str
+    message: str
+```
+
+---
+
+## Why this class?
+
+Currently we store:
+
+```python
+{
+    3: [
+        "Invalid gender",
+        "Invalid phone number",
+    ]
+}
+```
+
+Instead we'll store objects:
+
+```python
+ValidationIssue(
+    row_index=3,
+    rule="PhoneNumberRule",
+    message="Phone number too short",
+)
+```
+
+This gives us much more flexibility.
+
+---
+
+# Step 2. Create a richer result model
+
+Open:
+
+```text
+src/validate/result.py
+```
+
+Currently:
+
+```python
+@dataclass
+class ValidationResult:
+    valid_data: pd.DataFrame
+    invalid_data: pd.DataFrame
+    report: dict
+    invalid_reasons: dict
+```
+
+Replace with:
+
+```python
+from dataclasses import dataclass
+
+import pandas as pd
+
+from src.validate.issue import ValidationIssue
+
+
+@dataclass(slots=True)
+class ValidationResult:
+    valid_data: pd.DataFrame
+    invalid_data: pd.DataFrame
+    report: dict[str, int]
+    issues: list[ValidationIssue]
+```
+
+Notice:
+
+We no longer need
+
+```python
+invalid_reasons
+```
+
+Everything will come from
+
+```python
+issues
+```
+
+---
+
+# Step 3. Update ValidationRule
+
+Open
+
+```text
+src/validate/rules/base.py
+```
+
+Add a new method:
+
+```python
+def build_issue(
+    self,
+    row_index: int,
+):
+    from src.validate.issue import ValidationIssue
+
+    return ValidationIssue(
+        row_index=row_index,
+        rule=self.__class__.__name__,
+        message=self.name,
+    )
+```
+
+Every rule now knows how to create its own issue.
+
+---
+
+# Step 4. Refactor DataValidator
+
+Currently:
+
+```python
+invalid_reasons = {}
+```
+
+Replace it with:
+
+```python
+issues = []
+```
+
+---
+
+Inside your rule loop replace:
+
+```python
+failed_indexes = dataframe.index[mask]
+
+for index in failed_indexes:
+    invalid_reasons.setdefault(index, []).append(rule.name)
+```
+
+with
+
+```python
+failed_indexes = dataframe.index[mask]
+
+for index in failed_indexes:
+    issues.append(
+        rule.build_issue(index)
+    )
+```
+
+---
+
+Return
+
+```python
+ValidationResult(
+    valid_data=valid_data,
+    invalid_data=invalid_data,
+    report=report,
+    issues=issues,
+)
+```
+
+---
+
+# Step 5. Update ETLPipeline
+
+Replace
+
+```python
+validation.invalid_reasons
+```
+
+with
+
+```python
+validation.issues
+```
+
+Build a lookup:
+
+```python
+issues_by_row = {}
+
+for issue in validation.issues:
+    issues_by_row.setdefault(
+        issue.row_index,
+        [],
+    ).append(issue.message)
+```
+
+Then continue creating `RejectedRecord` objects exactly as before:
+
+```python
+reason=", ".join(...)
+```
+
+Nothing changes in the database schema.
+
+<details>
+    <summary><b>More Clarity...</b></summary>
+
+You're very close. The only reason this no longer works is because `validation.issues` is **not a dictionary anymore**.
+
+Previously, you had something like:
+
+```python
+validation.invalid_reasons = {
+    1: ["Invalid gender"],
+    3: ["Invalid phone number"],
+}
+```
+
+So this worked:
+
+```python
+validation.invalid_reasons.get(index, [])
+```
+
+Now you've refactored to:
+
+```python
+validation.issues
+```
+
+which is a list of `ValidationIssue` objects:
+
+```python
+[
+    ValidationIssue(
+        row_index=1,
+        rule="GenderRule",
+        message="Invalid gender",
+    ),
+    ValidationIssue(
+        row_index=3,
+        rule="PhoneNumberRule",
+        message="Invalid phone number",
+    ),
+]
+```
+
+A list doesn't have a `.get()` method, so we first need to convert it into a lookup dictionary.
+
+---
+
+# Step 1. Open `_save_rejected_records()`
+
+Currently you have:
+
+```python
+def _save_rejected_records(
+    self,
+    validation,
+    source_system: str,
+    context: PipelineContext,
+) -> None:
+```
+
+Leave the method signature exactly as it is.
+
+---
+
+# Step 2. Build the lookup
+
+Immediately after the docstring, before creating `rejected`, add:
+
+```python
+issues_by_row = {}
+
+for issue in validation.issues:
+    issues_by_row.setdefault(
+        issue.row_index,
+        [],
+    ).append(issue.message)
+```
+
+Your method now starts like this:
+
+```python
+def _save_rejected_records(
+    self,
+    validation,
+    source_system: str,
+    context: PipelineContext,
+) -> None:
+    """Persist invalid records produced during validation."""
+
+    issues_by_row = {}
+
+    for issue in validation.issues:
+        issues_by_row.setdefault(
+            issue.row_index,
+            [],
+        ).append(issue.message)
+```
+
+---
+
+# Step 3. Update the list comprehension
+
+Right now you have:
+
+```python
+reason=", ".join(
+    validation.issues.get(index, [])
+),
+```
+
+Replace only that line with:
+
+```python
+reason=", ".join(
+    issues_by_row.get(index, [])
+),
+```
+
+Nothing else changes.
+
+So the entire list comprehension becomes:
+
+```python
+rejected = [
+    RejectedRecord(
+        source_system=source_system,
+        reason=", ".join(
+            issues_by_row.get(index, [])
+        ),
+        payload=row_to_json(row),
+    )
+    for index, row in validation.invalid_data.iterrows()
+]
+```
+
+---
+
+# Step 4. What happens now?
+
+Suppose your validator produced these issues:
+
+```python
+[
+    ValidationIssue(
+        row_index=2,
+        message="Invalid gender",
+        rule="GenderRule",
+    ),
+    ValidationIssue(
+        row_index=2,
+        message="Invalid phone number",
+        rule="PhoneNumberRule",
+    ),
+    ValidationIssue(
+        row_index=4,
+        message="Missing patient ID",
+        rule="PatientIdRule",
+    ),
+]
+```
+
+The lookup becomes:
+
+```python
+issues_by_row = {
+    2: [
+        "Invalid gender",
+        "Invalid phone number",
+    ],
+    4: [
+        "Missing patient ID",
+    ],
+}
+```
+
+Then when the comprehension reaches:
+
+```python
+index = 2
+```
+
+it generates:
+
+```python
+RejectedRecord(
+    reason="Invalid gender, Invalid phone number",
+)
+```
+
+When it reaches:
+
+```python
+index = 4
+```
+
+it generates:
+
+```python
+RejectedRecord(
+    reason="Missing patient ID",
+)
+```
+
+Exactly what we want.
+
+---
+
+# Why not search the list every time?
+
+You might wonder why we don't do something like:
+
+```python
+[
+    issue.message
+    for issue in validation.issues
+    if issue.row_index == index
+]
+```
+
+inside the loop.
+
+That would work, but it would repeatedly scan the entire `validation.issues` list for every invalid row.
+
+If there are:
+
+- 10,000 invalid rows
+- 20,000 validation issues
+
+you'd end up scanning those 20,000 issues thousands of times.
+
+By building `issues_by_row` once, the pipeline does a single pass through the issues and then performs fast dictionary lookups. This approach scales much better for large ETL jobs.
+
+I would keep the lookup exactly as shown because it's the pattern you'll commonly see in production data engineering codebases.
+
+</details>
+
+---
+
+## Why is this better?
+
+Suppose next month we want to save:
+
+- severity
+- validation rule
+- category
+- field name
+- remediation
+
+We simply expand `ValidationIssue`.
+
+We don't touch the validator.
+
+---
+
+Example:
+
+```python
+ValidationIssue(
+    row_index=15,
+    rule="PhoneNumberRule",
+    message="Phone number too short",
+)
+```
+
+Later:
+
+```python
+ValidationIssue(
+    row_index=15,
+    rule="PhoneNumberRule",
+    field="phone_number",
+    severity="WARNING",
+    message="Phone number too short",
+    suggestion="Expected 10 digits.",
+)
+```
+
+The architecture already supports it.
+
+---
+
+# Why I'm choosing this sprint before more rules
+
+Many tutorials keep adding validation rules until the validator becomes difficult to maintain.
+
+We're doing the opposite.
+
+We're strengthening the architecture first so that adding the next 10 or 20 rules is straightforward and keeps the codebase clean.
+
+After this sprint, the remaining work becomes much easier.
+
+## Sprint 28
+
+We'll implement a reusable **DuplicatePatientIdRule**, which detects duplicate IDs within the incoming dataset before loading. That's a common requirement in production ETL pipelines and a valuable topic to discuss in interviews because it distinguishes file-level validation from database-level conflict handling.
+
+</details>
+
+<br/><hr/><br/>

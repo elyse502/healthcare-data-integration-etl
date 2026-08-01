@@ -2,6 +2,17 @@ import pandas as pd
 from src.validate.validator import DataValidator
 
 
+def build_issue_lookup(issues):
+    lookup = {}
+
+    for issue in issues:
+        lookup.setdefault(
+            issue.row_index,
+            [],
+        ).append(issue.message)
+
+    return lookup
+
 def test_validation_counts():
     dataframe = pd.DataFrame(
         {
@@ -45,6 +56,8 @@ def test_validation_counts():
 
     result = validator.validate(dataframe)
 
+    issues_by_row = build_issue_lookup(result.issues)
+
     assert result.report["Missing patient ID"] == 1
     assert result.report["Invalid gender"] == 1
     assert result.report["Invalid date of birth"] == 1
@@ -53,19 +66,19 @@ def test_validation_counts():
     assert len(result.valid_data) == 1
     assert len(result.invalid_data) == 4
 
-    assert result.invalid_reasons[1] == [
+    assert issues_by_row[1] == [
         "Missing patient ID",
     ]
 
-    assert result.invalid_reasons[2] == [
+    assert issues_by_row[2] == [
         "Invalid gender",
     ]
 
-    assert result.invalid_reasons[3] == [
+    assert issues_by_row[3] == [
         "Invalid date of birth",
     ]
-    
-    assert result.invalid_reasons[4] == [
+
+    assert issues_by_row[4] == [
         "Invalid phone number",
     ]
     

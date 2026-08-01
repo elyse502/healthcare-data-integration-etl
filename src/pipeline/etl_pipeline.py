@@ -97,11 +97,19 @@ class ETLPipeline:
         context: PipelineContext,
     ) -> None:
         """Persist invalid records produced during validation."""
+        issues_by_row = {}
+
+        for issue in validation.issues:
+            issues_by_row.setdefault(
+                issue.row_index,
+                [],
+            ).append(issue.message)
+            
         rejected = [
             RejectedRecord(
                 source_system=source_system,
                 reason=", ".join(
-                    validation.invalid_reasons.get(index, [])
+                    issues_by_row.get(index, [])
                 ),
                 payload=row_to_json(row),
             )

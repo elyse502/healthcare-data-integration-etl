@@ -21,7 +21,7 @@ class DataValidator:
         Execute every validation rule.
         """
         report = {}
-        invalid_reasons = {}
+        issues = []
 
         invalid_mask = None
 
@@ -30,7 +30,9 @@ class DataValidator:
             failed_indexes = dataframe.index[mask]
 
             for index in failed_indexes:
-                invalid_reasons.setdefault(index, []).append(rule.name)
+                issues.append(
+                    rule.build_issue(index)
+                )
                 
             report[rule.name] = int(mask.sum())
 
@@ -47,5 +49,5 @@ class DataValidator:
             valid_data=valid_data,
             invalid_data=invalid_data,
             report=report,
-            invalid_reasons=invalid_reasons,
+            issues=issues,
         )
