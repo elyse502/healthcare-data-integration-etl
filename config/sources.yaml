@@ -1,0 +1,8 @@
+sources:
+  hospital_a:
+    type: csv
+    path: data/raw/hospital_a/patients.csv
+
+  hospital_b:
+    type: xlsx
+    path: data/raw/hospital_b/patients.xlsx

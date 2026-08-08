@@ -16432,3 +16432,363 @@ The next major milestone will shift from **data validation** to **pipeline orche
 </details>
 
 <br/><hr/><br/>
+
+<details>
+    <summary><b>Sprint-29</b></summary>
+
+Yes. We should continue with Sprint 29.
+
+At this point, your validation layer is strong enough to stop adding individual validation rules for a moment. The next step should move the project toward orchestration and operational flexibility.
+
+Sprint 29: Configuration-Driven Pipeline Orchestration
+
+The goal is to stop hard-coding source-specific behavior inside `main.py` and make the pipeline driven by configuration.
+
+Right now, you have this:
+
+```python
+pipeline.run(
+    source=Path("data/raw/hospital_a/patients.csv"),
+    source_system="hospital_a",
+)
+```
+
+That works, but a production integration platform should support something closer to:
+
+```text
+Configuration
+     ↓
+Pipeline
+     ↓
+Source system
+     ↓
+Extractor
+     ↓
+Transformation
+     ↓
+Validation
+     ↓
+Loading
+     ↓
+Monitoring
+```
+
+This prepares us for the next stages:
+
+```text
+Sprint 29 → Configuration-driven orchestration
+Sprint 30 → Multiple source systems
+Sprint 31 → Airflow scheduling
+Sprint 32 → Docker / production environment
+Sprint 33 → Monitoring and operational improvements
+Sprint 34 → Final documentation / portfolio polish
+```
+
+We will keep the commits small so you understand why every change exists.
+
+## Sprint 29, Step 1: Create configuration structure
+
+First, we need a central configuration describing each source system.
+
+Create:
+
+```text
+config/
+└── sources.yaml
+```
+
+Your project should now look roughly like:
+
+```text
+healthcare-data-integration-etl/
+│
+├── config/
+│   └── sources.yaml
+│
+├── data/
+│   └── raw/
+│       ├── hospital_a/
+│       └── hospital_b/
+│
+├── src/
+│   ├── database/
+│   ├── extract/
+│   ├── load/
+│   ├── logging/
+│   ├── monitoring/
+│   ├── pipeline/
+│   ├── profiling/
+│   ├── transform/
+│   ├── utils/
+│   └── validate/
+│
+├── tests/
+├── main.py
+├── requirements.txt
+└── README.md
+```
+
+## Step 1.1: Install PyYAML
+
+From your activated virtual environment:
+
+```powershell
+pip install PyYAML
+```
+
+Then update your dependency file:
+
+```powershell
+pip freeze > requirements.txt
+```
+
+Do not worry about the exact version manually. Your environment will record the installed version.
+
+## Step 1.2: Create `config/sources.yaml`
+
+Add:
+
+```yaml
+sources:
+  hospital_a:
+    type: csv
+    path: data/raw/hospital_a/patients.csv
+
+  hospital_b:
+    type: xlsx
+    path: data/raw/hospital_b/patients.xlsx
+```
+
+This is our first important architectural change.
+
+Previously:
+
+```python
+source=Path("data/raw/hospital_a/patients.csv")
+source_system="hospital_a"
+```
+
+The source details were inside application code.
+
+Now:
+
+```yaml
+hospital_a:
+  type: csv
+  path: data/raw/hospital_a/patients.csv
+```
+
+The source details live in configuration.
+
+This gives you a clean separation:
+
+```text
+Application code
+        ↓
+Configuration
+        ↓
+Source systems
+```
+
+That matters in an ETL environment because adding another source should require little or no modification to the pipeline itself.
+
+## Step 1.3: Create a configuration loader
+
+Create:
+
+```text
+src/config/
+└── loader.py
+```
+
+Add:
+
+```python
+from pathlib import Path
+
+import yaml
+
+
+class SourceConfigLoader:
+    """Loads ETL source configuration from YAML."""
+
+    def __init__(self, config_path: Path):
+        self.config_path = config_path
+
+    def load(self) -> dict:
+        with self.config_path.open("r", encoding="utf-8") as file:
+            return yaml.safe_load(file)
+
+    def get_source(self, source_system: str) -> dict:
+        config = self.load()
+
+        sources = config.get("sources", {})
+
+        if source_system not in sources:
+            raise ValueError(
+                f"Unknown source system: {source_system}"
+            )
+
+        return sources[source_system]
+```
+
+Also create:
+
+```text
+src/config/__init__.py
+```
+
+It can remain empty.
+
+## What this class does
+
+When you write:
+
+```python
+loader = SourceConfigLoader(
+    Path("config/sources.yaml")
+)
+```
+
+and:
+
+```python
+source = loader.get_source("hospital_a")
+```
+
+you should receive:
+
+```python
+{
+    "type": "csv",
+    "path": "data/raw/hospital_a/patients.csv"
+}
+```
+
+The important concept here is configuration-driven behavior.
+
+Your pipeline no longer needs to know:
+
+```text
+Hospital A uses CSV
+Hospital B uses Excel
+Hospital C uses JSON
+```
+
+The configuration knows.
+
+The pipeline only knows:
+
+```text
+Give me the configuration for this source system.
+```
+
+## Step 1.4: Test the configuration loader
+
+Before touching `ETLPipeline`, create:
+
+```text
+tests/test_config_loader.py
+```
+
+Add:
+
+```python
+from pathlib import Path
+
+from src.config.loader import SourceConfigLoader
+
+
+def test_load_hospital_source():
+    loader = SourceConfigLoader(
+        Path("config/sources.yaml")
+    )
+
+    source = loader.get_source("hospital_a")
+
+    assert source["type"] == "csv"
+    assert source["path"] == "data/raw/hospital_a/patients.csv"
+```
+
+Run:
+
+```powershell
+pytest
+```
+
+You should now have:
+
+```text
+tests\test_cleaner.py
+tests\test_standardizer.py
+tests\test_validator.py
+tests\test_config_loader.py
+```
+
+with all tests passing.
+
+---
+
+## What you should understand before we continue
+
+You should be able to explain these concepts in an interview:
+
+Question:
+
+"Why did you introduce YAML configuration?"
+
+Good answer:
+
+> I wanted to separate source-specific configuration from the ETL application logic. The pipeline should not require code changes whenever a new source system or input location is introduced. Source systems are defined in YAML and loaded through a reusable configuration component.
+
+Question:
+
+"Why is this useful for ETL?"
+
+Answer:
+
+> ETL environments often integrate multiple systems with different file formats, paths, and configurations. Centralizing those settings makes the pipeline easier to maintain and extend.
+
+Question:
+
+"What problem existed before?"
+
+Answer:
+
+> The source path and source system were hard-coded in `main.py`. Configuration-driven execution removes that coupling.
+
+Question:
+
+"Why YAML?"
+
+Answer:
+
+> YAML provides a human-readable configuration format suitable for source definitions and pipeline settings. Python loads it into dictionaries, which the application can validate and consume.
+
+One important point: we are deliberately not jumping straight into Airflow.
+
+Airflow should orchestrate a pipeline that already has a clean configuration boundary. Building orchestration first would hide architectural problems instead of teaching you how to solve them.
+
+So our progression is:
+
+```text
+Hard-coded source
+       ↓
+Configuration-driven source
+       ↓
+Multiple source systems
+       ↓
+Reusable pipeline execution
+       ↓
+Airflow DAG
+       ↓
+Scheduled ETL
+       ↓
+Monitoring
+```
+
+Complete Step 1 first and commit it. Then we will refactor `main.py` so it consumes `sources.yaml` instead of hard-coding `hospital_a`.
+
+</details>
+
+<br/><hr/><br/>
