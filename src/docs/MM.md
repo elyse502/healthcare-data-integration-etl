@@ -19502,6 +19502,73 @@ alembic/versions/
 
 Paste its complete contents here. We will inspect the migration before applying it to PostgreSQL.
 
+<details>
+<summary>Next...</summary>
+
+Alembic detected the three expected schema changes. The upgrade operations look correct.
+
+There is one issue to fix before applying the migration.
+
+Migration warning
+
+Alembic generated the foreign key without a name:
+
+```
+op.create_foreign_key(None, ...)
+```
+
+The downgrade operation also tries to drop an unnamed constraint. Alembic warns this operation will fail.
+
+We should assign an explicit name to the constraint. This gives the database a predictable name and makes future migrations easier to maintain.
+
+## **Step 3.1: Give the foreign key an explicit name**
+
+First, open:
+
+```
+src/database/models.py
+```
+
+Find:
+
+```
+ForeignKey("etl_runs.id", ondelete="SET NULL"),
+```
+
+Replace with:
+
+```
+ForeignKey(    "etl_runs.id",    name="fk_rejected_records_etl_run_id_etl_runs",    ondelete="SET NULL",),
+```
+
+Next, open:
+
+```
+alembic/versions/cb83a997ea91_add_etl_run_relationship_to_rejected_.py
+```
+
+Replace the complete `upgrade()` and `downgrade()` functions with:
+
+```
+def upgrade() -> None:    """Upgrade schema."""    op.add_column(        "rejected_records",        sa.Column("etl_run_id", sa.Integer(), nullable=True),    )    op.create_index(        "ix_rejected_records_etl_run_id",        "rejected_records",        ["etl_run_id"],        unique=False,    )    op.create_foreign_key(        "fk_rejected_records_etl_run_id_etl_runs",        "rejected_records",        "etl_runs",        ["etl_run_id"],        ["id"],        ondelete="SET NULL",    )def downgrade() -> None:    """Downgrade schema."""    op.drop_constraint(        "fk_rejected_records_etl_run_id_etl_runs",        "rejected_records",        type_="foreignkey",    )    op.drop_index(        "ix_rejected_records_etl_run_id",        table_name="rejected_records",    )    op.drop_column("rejected_records", "etl_run_id")
+```
+
+Save both files.
+
+## **Step 3.2: Verify the changes**
+
+Run:
+
+```
+python -m pytest -v
+```
+
+Then paste the test summary.
+
+Do not apply the migration yet. We will verify the migration code and tests first.
+
+</details>
+
 </details>
 
 </details>
