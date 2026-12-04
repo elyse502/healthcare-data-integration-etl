@@ -18843,6 +18843,84 @@ This will give us our first complete configuration-driven, multi-source ETL exec
 
 Share your test results before we proceed.
 
+<details>
+<summary>Next</summary>
+Excellent. The multi-source orchestration tests pass.
+
+Your results confirm:
+
+- All three configured sources execute successfully in the test scenario.
+- A failed source does not stop subsequent sources.
+- Relative file paths resolve against the project root.
+- All 27 project tests pass.
+- No test failures or deprecation warnings appear.
+
+We have completed the first implementation of multi-source orchestration.
+
+## **Step 1. Commit the implementation**
+
+Before running against PostgreSQL, inspect your changes:
+
+```
+git status
+git diff
+```
+
+Then commit:
+
+```
+git add src/pipeline/orchestrator.py tests/test_orchestrator.py main.py
+
+git commit -m "feat(pipeline): orchestrate ETL across configured sources"
+```
+
+Verify:
+
+```
+git status
+git log -1
+```
+
+## **Step 2. Run the actual multi-source pipeline**
+
+Now we move from mocked tests to an integration run using your three synthetic hospital datasets and configured PostgreSQL database.
+
+From the project root, execute:
+
+```
+python main.py
+```
+
+Your application should process:
+
+| Hospital   | Input format | Extractor      |
+| ---------- | ------------ | -------------- |
+| Hospital A | CSV          | CSVExtractor   |
+| Hospital B | Excel        | ExcelExtractor |
+| Hospital C | JSON         | JSONExtractor  |
+
+The terminal should display an execution summary containing each hospital's status and loaded record count.
+
+Important: This run writes to your configured PostgreSQL database. Review your `.env` configuration first and ensure it points to your development database.
+
+## **Step 3. Share the execution results**
+
+Please share:
+
+1. The complete terminal output from `python main.py`.
+2. Any errors reported in `logs/etl.log`.
+3. The latest `git status` and `git log -1`.
+
+We will use the actual execution results to verify the complete flow, including extraction, transformation, validation, database loading, rejected records, and ETL audit history.
+
+## **Sprint 29 progress**
+
+27 tests passing
+
+The core multi-source orchestration implementation is complete. The next milestone is validating the complete application against PostgreSQL with all three configured sources.
+
+</details>
+
 </details>
 
 </details>
