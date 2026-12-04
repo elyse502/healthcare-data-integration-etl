@@ -20121,4 +20121,73 @@ We will include a detailed conventional commit description covering the migratio
 
 </details>
 
+<details>
+<summary>Sprint-29 Concl...</summary>
+Your latest checks pass:
+
+- Alembic reports `cb83a997ea91 (head)`.
+- All 30 tests pass.
+- `git diff --check` reports no issues.
+- `alembic.ini` contains only a placeholder database URL, no credentials.
+- Your updated database URL configuration works.
+- `requirements.txt` is already pushed, so no dependency changes are needed.
+
+I found one issue worth fixing before the commit.
+
+## **The baseline migration needs a proper schema definition**
+
+Your current baseline migration has empty `upgrade()` and `downgrade()` functions.
+
+This works for your existing PostgreSQL database because you stamped it with:
+
+```
+python -m alembic stamp head
+```
+
+But consider a fresh installation. Someone cloning your repository and running:
+
+```
+python -m alembic upgrade head
+```
+
+would get an empty database schema. The baseline migration creates no tables, and the next migration expects `rejected_records` and `etl_runs` to exist.
+
+We should make the baseline migration create the original three tables:
+
+1. `patients`
+2. `etl_runs`
+3. `rejected_records`
+
+The next migration will then add `etl_run_id` and its foreign key.
+
+## **Step 1: Update the baseline migration**
+
+Open:
+
+`alembic/versions/8eca51f2ffad_baseline_existing_database_schema.py`
+
+Replace the entire file with:
+
+```
+"""baseline existing database schemaRevision ID: 8eca51f2ffadRevises:Create Date: 2026-12-04 14:29:04.060501"""from typing import Sequence, Unionimport sqlalchemy as safrom alembic import oprevision: str = "8eca51f2ffad"down_revision: Union[str, Sequence[str], None] = Nonebranch_labels: Union[str, Sequence[str], None] = Nonedepends_on: Union[str, Sequence[str], None] = Nonedef upgrade() -> None:    """Create the initial database schema."""    op.create_table(        "patients",        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),        sa.Column("patient_id", sa.String(length=50), nullable=False),        sa.Column("full_name", sa.String(length=255), nullable=False),        sa.Column("gender", sa.String(length=20), nullable=False),        sa.Column("date_of_birth", sa.Date(), nullable=False),        sa.Column("phone_number", sa.String(length=20), nullable=False),        sa.Column("district", sa.String(length=100), nullable=False),        sa.PrimaryKeyConstraint("id"),        sa.UniqueConstraint("patient_id"),    )    op.create_table(        "etl_runs",        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),        sa.Column("source_system", sa.String(length=100), nullable=False),        sa.Column("source_file", sa.String(length=255), nullable=False),        sa.Column("status", sa.String(length=20), nullable=False),        sa.Column("extracted_records", sa.Integer(), nullable=False),        sa.Column("loaded_records", sa.Integer(), nullable=False),        sa.Column("duration_seconds", sa.Float(), nullable=False),        sa.Column("started_at", sa.DateTime(), nullable=False),        sa.Column("completed_at", sa.DateTime(), nullable=False),        sa.Column("error_message", sa.String(), nullable=True),        sa.PrimaryKeyConstraint("id"),    )    op.create_table(        "rejected_records",        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),        sa.Column("source_system", sa.String(length=100), nullable=False),        sa.Column("reason", sa.String(length=255), nullable=False),        sa.Column("payload", sa.JSON(), nullable=False),        sa.PrimaryKeyConstraint("id"),    )
+```
+
+Important: This change does not require resetting or recreating your existing database. Your database already records the baseline revision. Alembic will continue from the current revision and will not execute the baseline again.
+
+## **Step 2: Verify the migration chain**
+
+Run:
+
+```
+python -m alembic upgrade head
+python -m alembic current
+python -m alembic upgrade head --sql
+```
+
+The SQL output should contain the initial table definitions followed by the incremental `etl_run_id` changes.
+
+Send me the output. We will then finish the migration review and prepare your conventional commit.
+
+</details>
+
 <br/><hr/><br/>
