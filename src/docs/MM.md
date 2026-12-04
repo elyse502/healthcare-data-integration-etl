@@ -19701,6 +19701,51 @@ Before we change `run()`, save these two method changes.
 
 Please share your updated `etl_pipeline.py` or confirm once both methods are updated. Then we will modify `run()` carefully to preserve your existing failure-handling transaction.
 
+<details>
+<summary>Next...</summary>
+Your two helper methods are updated correctly. I also spotted one remaining issue in `run()`.
+
+You still call `_save_rejected_records()` without `etl_run_id`. We will fix this by creating the ETL run before saving rejected records.
+
+And you're right about Git commits. From now on, after each verified implementation step, I will provide a conventional commit message with a clear scope and detailed body. We will commit only after tests and database verification pass.
+
+## **Step 5.2: Update the&#x20;**`run()`**&#x20;method**
+
+In `src/pipeline/etl_pipeline.py`, replace the entire existing `run()` method with:
+
+```
+def run(    self,    source: Path,    source_system: str,    source_type: str,):    logger.info("=" * 60)    logger.info("Starting ETL Pipeline")    with SessionLocal() as session:        context = PipelineContext(session=session)        try:            dataframe = context.timer.measure(                "Extraction",                lambda: self._extract(                    source,                    source_type,                ),            )            context.extracted_records = len(dataframe)            context.timer.measure(                "Profiling",                lambda: self._profile(dataframe),            )            dataframe = context.timer.measure(                "Transformation",                lambda: self._transform(                    dataframe,                    source_system,                ),            )
+```
+
+### **Important explanation**
+
+The order matters:
+
+- `_save_pipeline_run()` stages the parent record.
+- `flush()` sends the pending INSERT to PostgreSQL and retrieves its generated ID. It does not commit the transaction.
+- `_save_rejected_records()` assigns the generated ID to each rejected record.
+- The patient records, rejected records, and successful ETL run commit together.
+
+If an operation fails, rollback removes all changes from the successful transaction. Your existing independent audit session then records the failed execution.
+
+One more detail: we update `completed_at` after loading so the timestamp reflects the actual completion of the pipeline rather than the start of persistence.
+
+## **Step 5.3: Verify**
+
+Run:
+
+```
+python -m pytest -v
+```
+
+Share the complete output.
+
+Do not run the live ETL pipeline yet. We should first review the implementation and add focused tests for the new relationship.
+
+No commit yet. I will provide the conventional commit after the implementation and verification pass.
+
+</details>
+
 </details>
 
 </details>
