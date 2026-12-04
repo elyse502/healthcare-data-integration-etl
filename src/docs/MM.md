@@ -18669,6 +18669,182 @@ Orchestration tests Pending
 
 After the timestamp cleanup, we will implement the orchestrator that processes Hospital A, Hospital B, and Hospital C from config/sources.yaml, with independent execution results for each source.
 
+<details>
+<summary>Next</summary>
+Excellent. The timestamp cleanup is complete.
+
+Your results confirm:
+
+- All 24 tests pass.
+- The deprecation warnings are gone.
+- ETL execution records now use timezone-aware UTC timestamps.
+- Your working tree is clean.
+- Your branch is synchronized with the remote.
+
+Latest commit:
+
+`c57f745 fix(monitoring): use timezone-aware UTC timestamps`
+
+We are ready for the main milestone of Sprint 29: multi-source orchestration.
+
+## **Sprint 29: Multi-source orchestration**
+
+We have completed the preparation work. Now we will connect the configuration loader to the ETL pipeline.
+
+Currently, `main.py` manually selects Hospital A. Our goal is to remove this hard-coded execution and let the application process every source defined in `config/sources.yaml`.
+
+The expected execution flow:
+
+```
+
+main.py
+   |
+   v
+ETLOrchestrator
+   |
+   v
+SourceConfigLoader
+   |
+   v
+Read configured hospitals
+   |
+   +------------------+
+   |                  |
+   v                  v
+Hospital A         Hospital B
+   |                  |
+   v                  v
+ETLPipeline        ETLPipeline
+   |                  |
+   v                  v
+CSV Extractor      Excel Extractor
+   |                  |
+   +--------+---------+
+            |
+            v
+       Hospital C
+            |
+            v
+       JSON Extractor
+            |
+            v
+    Execution Summary
+
+```
+
+An important design decision: the orchestrator will handle each hospital independently. If Hospital B fails, Hospital C still gets processed.
+
+## **Step 1. Create the orchestrator**
+
+Create a new file:
+
+`src/pipeline/orchestrator.py`
+
+Add the following implementation:
+
+```
+from dataclasses import dataclassfrom pathlib import Pathfrom src.config.loader import SourceConfigLoaderfrom src.logging.logger import loggerfrom src.pipeline.etl_pipeline import ETLPipeline@dataclassclass SourceRunResult:    """Stores the execution outcome of one configured source."""    source_system: str    source_file: str    status: str    loaded_records: int = 0    error_message: str | None = Noneclass ETLOrchestrator:    """Coordinates ETL execution across configured sources."""    def __init__(        self,        config_path: Path,        pipeline: ETLPipeline | None = None,    ):        self.config_path = Path(config_path)        self.config_loader = SourceConfigLoader(self.config_path)        self.pipeline = (            pipeline if pipeline is not None else ETLPipeline()        )        # The configuration lives in the project's config directory.        self.project_root = self.config_path.resolve().parent.parent
+```
+
+### **Understand the design**
+
+There are three important parts.
+
+1. `SourceRunResult`
+
+   This dataclass represents the outcome of one hospital's ETL execution.
+
+   It stores:
+   - Hospital identifier.
+   - Source file.
+   - Execution status.
+   - Number of loaded records.
+   - Error message, when applicable.
+
+2. `_resolve_source_path()`
+
+   Your YAML contains paths such as:
+
+   `data/raw/hospital_a/patients.csv`
+
+   This method resolves those paths against the project root, rather than depending on the directory from which the application happens to execute.
+
+3. `run_all()`
+
+   This method reads the configuration once and loops through every configured source.
+
+   Each pipeline execution has its own exception handler. One hospital's failure does not stop the remaining hospitals.
+
+## **Step 2. Add orchestration tests**
+
+Create:
+
+`tests/test_orchestrator.py`
+
+Add these tests:
+
+```
+from unittest.mock import MagicMockimport pandas as pdfrom src.pipeline.orchestrator import ETLOrchestratordef create_test_config(tmp_path):    config_directory = tmp_path / "config"    config_directory.mkdir()    config_path = config_directory / "sources.yaml"    config_path.write_text(        """sources:  hospital_a:    type: csv    path: data/raw/hospital_a/patients.csv  hospital_b:    type: xlsx    path: data/raw/hospital_b/patients.xlsx  hospital_c:    type: json    path: data/raw/hospital_c/patients.json""",        encoding="utf-8",    )    return config_pathdef test_orchestrator_processes_all_configured_sources(tmp_path):    config_path = create_test_config(tmp_path)
+```
+
+### **What are we testing?**
+
+| Test                | Expected behavior                                |
+| ------------------- | ------------------------------------------------ |
+| All sources succeed | Three hospitals produce three successful results |
+| One source fails    | Remaining hospitals still execute                |
+| Relative paths      | YAML paths resolve against the project root      |
+
+These tests use a mocked pipeline. They do not write to PostgreSQL or modify your actual hospital data.
+
+## **Step 3. Update&#x20;**`main.py`
+
+Now that the orchestrator handles source selection, `main.py` no longer needs to specify Hospital A manually.
+
+Replace the entire contents of `main.py` with:
+
+```
+from pathlib import Pathfrom src.database.init_db import create_databasefrom src.pipeline.orchestrator import ETLOrchestratordef main():    create_database()    orchestrator = ETLOrchestrator(        config_path=Path("config/sources.yaml"),    )    results = orchestrator.run_all()    successful = sum(        result.status == "SUCCESS"        for result in results    )    failed = sum(        result.status == "FAILED"        for result in results    )    print("\nETL ORCHESTRATION SUMMARY")    print("=" * 50)    for result in results:        print(f"\nSource: {result.source_system}")        print(f"File: {result.source_file}")        print(f"Status: {result.status}")        print(f"Loaded records: {result.loaded_records}")        if result.error_message:            print(f"Error: {result.error_message}")
+```
+
+## **Step 4. Run the tests**
+
+Start with the new orchestration tests:
+
+```
+pytest -v tests/test_orchestrator.py
+```
+
+Expected: 3 passed.
+
+Then run the complete suite:
+
+```
+pytest -v
+```
+
+Expected: 27 passed.
+
+Do not run `python main.py` yet. First, let's verify the unit tests and review the changes.
+
+## **What we are building toward**
+
+Once the tests pass, we will run the actual application against your three synthetic hospital datasets.
+
+We will inspect:
+
+- Whether all three extractors execute correctly.
+- Whether source-specific mappings work.
+- Whether valid records reach PostgreSQL.
+- Whether rejected records retain their validation reasons.
+- Whether the `etl_runs` table records each hospital's outcome.
+
+This will give us our first complete configuration-driven, multi-source ETL execution.
+
+Share your test results before we proceed.
+
+</details>
+
 </details>
 
 </details>
