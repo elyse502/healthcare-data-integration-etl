@@ -19667,6 +19667,42 @@ src/monitoring/run_tracker.py
 
 I want to inspect how your tracker builds timestamps, counts, and execution status. We will preserve its existing behavior while introducing the relationship.
 
+<details>
+<summary>Next</summary>
+Your tracker is straightforward. It creates an `ETLRun` with the execution start time and captures the completion time when `build()` runs.
+
+We should preserve this design. One adjustment is important: build the run record before saving rejected records, then flush the session to obtain the generated run ID.
+
+## **Step 5.1: Update&#x20;**`ETLPipeline`
+
+Open:
+
+```
+src/pipeline/etl_pipeline.py
+```
+
+We need to modify the pipeline's persistence sequence and pass `etl_run_id` into each rejected record.
+
+First, replace `_save_rejected_records()` with:
+
+```
+def _save_rejected_records(    self,    validation,    source_system: str,    etl_run_id: int,    context: PipelineContext,) -> None:    """Persist invalid records linked to their ETL execution."""    issues_by_row = {}    for issue in validation.issues:        issues_by_row.setdefault(            issue.row_index,            [],        ).append(issue.message)    rejected = [        RejectedRecord(            source_system=source_system,            reason=", ".join(issues_by_row.get(index, [])),            payload=row_to_json(row),            etl_run_id=etl_run_id,        )        for index, row in validation.invalid_data.iterrows()    ]    if rejected:        repository = RejectedRecordRepository(context.session)        repository.save_many(rejected)
+```
+
+Next, replace `_save_pipeline_run()` with:
+
+```
+def _save_pipeline_run(    self,    context: PipelineContext,    source: Path,    source_system: str,    status: str,    error_message: str | None = None,    session: Session | None = None,) -> ETLRun:    """Build and stage an ETL execution record."""    active_session = session if session is not None else context.session    repository = ETLRunRepository(active_session)    run = context.tracker.build(        source_system=source_system,        source_file=str(source),        extracted=context.extracted_records,        loaded=context.loaded_records,        duration=context.timer.total_time,        status=status,        error_message=error_message,    )    repository.save(run)    return run
+```
+
+This method now returns the staged `ETLRun` object. The caller will flush the session and retrieve its generated ID.
+
+Before we change `run()`, save these two method changes.
+
+Please share your updated `etl_pipeline.py` or confirm once both methods are updated. Then we will modify `run()` carefully to preserve your existing failure-handling transaction.
+
+</details>
+
 </details>
 
 </details>
