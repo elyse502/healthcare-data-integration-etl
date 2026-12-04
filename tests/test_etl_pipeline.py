@@ -1,5 +1,6 @@
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import ANY, MagicMock, call
 
 import pandas as pd
 import pytest
@@ -128,3 +129,200 @@ def test_original_error_survives_failure_record_error(monkeypatch):
 
     primary_session.rollback.assert_called_once()
     audit_session.commit.assert_not_called()
+
+
+def test_rejected_records_are_linked_to_etl_run(monkeypatch):
+    pipeline = ETLPipeline()
+
+    invalid_data = pd.DataFrame(
+        {"patient_id": ["P001"]},
+        index=[5],
+    )
+
+    validation = SimpleNamespace(
+        invalid_data=invalid_data,
+        issues=[
+            SimpleNamespace(
+                row_index=5,
+                message="Invalid date of birth",
+            ),
+        ],
+    )
+
+    saved_records = {}
+
+    class MockRejectedRecordRepository:
+        def __init__(self, session):
+            self.session = session
+
+        def save_many(self, records):
+            saved_records["records"] = records
+
+    monkeypatch.setattr(
+        "src.pipeline.etl_pipeline.RejectedRecordRepository",
+        MockRejectedRecordRepository,
+    )
+
+    monkeypatch.setattr(
+        "src.pipeline.etl_pipeline.row_to_json",
+        lambda row: row.to_dict(),
+    )
+
+    pipeline._save_rejected_records(
+        validation=validation,
+        source_system="hospital_a",
+        etl_run_id=42,
+        context=SimpleNamespace(session=MagicMock()),
+    )
+
+    records = saved_records["records"]
+
+    assert len(records) == 1
+    assert records[0].etl_run_id == 42
+    assert records[0].source_system == "hospital_a"
+    assert records[0].reason == "Invalid date of birth"
+    assert records[0].payload == {"patient_id": "P001"}
+
+
+def test_pipeline_flushes_etl_run_before_saving_rejected_records(
+    monkeypatch,
+):
+    primary_session = MagicMock()
+
+    session_context = MagicMock()
+    session_context.__enter__.return_value = primary_session
+
+    monkeypatch.setattr(
+        "src.pipeline.etl_pipeline.SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
+    pipeline = ETLPipeline()
+
+    dataframe = pd.DataFrame(
+        {"patient_id": ["P001"]},
+    )
+
+    validation = SimpleNamespace(
+        valid_data=dataframe,
+        invalid_data=pd.DataFrame(),
+        issues=[],
+    )
+
+    pipeline._extract = MagicMock(return_value=dataframe)
+    pipeline._profile = MagicMock()
+    pipeline._transform = MagicMock(return_value=dataframe)
+    pipeline._validate = MagicMock(return_value=validation)
+    pipeline._load = MagicMock()
+
+    etl_run = MagicMock()
+    etl_run.id = 73
+
+    pipeline._save_pipeline_run = MagicMock(
+        return_value=etl_run,
+    )
+
+    save_rejected = MagicMock()
+
+    pipeline._save_rejected_records = save_rejected
+
+    # Track the order of database flush and rejection persistence.
+    operations = MagicMock()
+    operations.attach_mock(primary_session.flush, "flush")
+    operations.attach_mock(save_rejected, "save_rejected")
+
+    pipeline.run(
+        source=Path("patients.csv"),
+        source_system="hospital_a",
+        source_type="csv",
+    )
+
+    operations.assert_has_calls(
+        [
+            call.flush(),
+            call.save_rejected(
+                validation=validation,
+                source_system="hospital_a",
+                etl_run_id=73,
+                context=ANY,
+            ),
+        ],
+    )
+
+    primary_session.commit.assert_called_once()
+
+
+def test_pipeline_rolls_back_rejections_when_loading_fails(monkeypatch):
+    primary_session = MagicMock()
+    audit_session = MagicMock()
+
+    primary_context = MagicMock()
+    primary_context.__enter__.return_value = primary_session
+
+    audit_context = MagicMock()
+    audit_context.__enter__.return_value = audit_session
+
+    session_factory = MagicMock(
+        side_effect=[primary_context, audit_context],
+    )
+
+    monkeypatch.setattr(
+        "src.pipeline.etl_pipeline.SessionLocal",
+        session_factory,
+    )
+
+    pipeline = ETLPipeline()
+
+    dataframe = pd.DataFrame(
+        {"patient_id": ["P001"]},
+    )
+
+    validation = SimpleNamespace(
+        valid_data=dataframe,
+        invalid_data=pd.DataFrame(),
+        issues=[],
+    )
+
+    pipeline._extract = MagicMock(return_value=dataframe)
+    pipeline._profile = MagicMock()
+    pipeline._transform = MagicMock(return_value=dataframe)
+    pipeline._validate = MagicMock(return_value=validation)
+
+    pipeline._load = MagicMock(
+        side_effect=RuntimeError("Database loading failed"),
+    )
+
+    etl_run = MagicMock()
+    etl_run.id = 73
+
+    save_run = MagicMock(return_value=etl_run)
+    save_rejected = MagicMock()
+
+    pipeline._save_pipeline_run = save_run
+    pipeline._save_rejected_records = save_rejected
+
+    with pytest.raises(
+        RuntimeError,
+        match="Database loading failed",
+    ):
+        pipeline.run(
+            source=Path("patients.csv"),
+            source_system="hospital_a",
+            source_type="csv",
+        )
+
+    primary_session.flush.assert_called_once()
+    save_rejected.assert_called_once()
+
+    primary_session.rollback.assert_called_once()
+    primary_session.commit.assert_not_called()
+
+    assert save_run.call_count == 2
+
+    failure_audit_arguments = save_run.call_args.kwargs
+
+    assert failure_audit_arguments["status"] == "FAILED"
+    assert failure_audit_arguments["error_message"] == ("Database loading failed")
+    assert failure_audit_arguments["session"] is audit_session
+
+    audit_session.commit.assert_called_once()

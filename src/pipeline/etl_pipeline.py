@@ -3,7 +3,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from src.database.connection import SessionLocal
-from src.database.models import RejectedRecord
+from src.database.models import ETLRun, RejectedRecord
 from src.extract.factory import ExtractorFactory
 from src.load.loader import DataLoader
 from src.load.rejected_repository import RejectedRecordRepository
@@ -103,9 +103,11 @@ class ETLPipeline:
         self,
         validation,
         source_system: str,
+        etl_run_id: int,
         context: PipelineContext,
     ) -> None:
-        """Persist invalid records produced during validation."""
+        """Persist invalid records linked to their ETL execution."""
+
         issues_by_row = {}
 
         for issue in validation.issues:
@@ -119,6 +121,7 @@ class ETLPipeline:
                 source_system=source_system,
                 reason=", ".join(issues_by_row.get(index, [])),
                 payload=row_to_json(row),
+                etl_run_id=etl_run_id,
             )
             for index, row in validation.invalid_data.iterrows()
         ]
@@ -135,8 +138,8 @@ class ETLPipeline:
         status: str,
         error_message: str | None = None,
         session: Session | None = None,
-    ):
-        """Persist an ETL execution record."""
+    ) -> ETLRun:
+        """Build and stage an ETL execution record."""
 
         active_session = session if session is not None else context.session
 
@@ -153,6 +156,8 @@ class ETLPipeline:
         )
 
         repository.save(run)
+
+        return run
 
     def run(
         self,
@@ -194,10 +199,23 @@ class ETLPipeline:
                     lambda: self._validate(dataframe),
                 )
 
+                # Create the ETL run before persisting rejected records.
+                run = self._save_pipeline_run(
+                    context=context,
+                    source=source,
+                    source_system=source_system,
+                    status="SUCCESS",
+                )
+
+                # Execute INSERT to obtain the generated ETL run ID.
+                context.session.flush()
+
+                # Associate rejected records with this execution.
                 self._save_rejected_records(
-                    validation,
-                    source_system,
-                    context,
+                    validation=validation,
+                    source_system=source_system,
+                    etl_run_id=run.id,
+                    context=context,
                 )
 
                 context.timer.measure(
@@ -210,11 +228,10 @@ class ETLPipeline:
 
                 context.loaded_records = len(validation.valid_data)
 
-                self._save_pipeline_run(
-                    context=context,
-                    source=source,
-                    source_system=source_system,
-                    status="SUCCESS",
+                context.tracker.complete(
+                    run=run,
+                    loaded=context.loaded_records,
+                    duration=context.timer.total_time,
                 )
 
                 context.session.commit()
@@ -227,6 +244,7 @@ class ETLPipeline:
                 logger.info("\n%s", context.timer.summary())
 
                 return validation.valid_data
+
             except Exception as error:
                 context.session.rollback()
 
