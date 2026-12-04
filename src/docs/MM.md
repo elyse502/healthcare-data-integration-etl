@@ -19806,7 +19806,55 @@ Our next tests should verify:
 
 We will run the expanded suite before the live PostgreSQL test.
 
-No commit yet.
+<details>
+<summary>Next...</summary>
+Your existing tests use `monkeypatch` and `MagicMock` consistently. We will keep the same approach and extend `tests/test_etl_pipeline.py`.
+
+One important distinction: the current failure tests cover extraction failures. They do not yet prove rollback after rejected records have been staged. We will add separate coverage for the successful persistence sequence first.## Step 5.6: Add focused pipeline tests
+
+Open:
+
+```
+tests/test_etl_pipeline.py
+```
+
+Add this import alongside the existing imports:
+
+```
+from types import SimpleNamespace
+```
+
+Then append these two tests.
+
+### **Test 1: Rejected records receive the ETL run ID**
+
+```
+def test_rejected_records_are_linked_to_etl_run(monkeypatch):    pipeline = ETLPipeline()    invalid_data = pd.DataFrame(        {"patient_id": ["P001"]},        index=[5],    )    validation = SimpleNamespace(        invalid_data=invalid_data,        issues=[            SimpleNamespace(                row_index=5,                message="Invalid date of birth",            ),        ],    )    saved_records = {}    class MockRejectedRecordRepository:        def __init__(self, session):            self.session = session        def save_many(self, records):            saved_records["records"] = records    monkeypatch.setattr(        "src.pipeline.etl_pipeline.RejectedRecordRepository",        MockRejectedRecordRepository,    )    monkeypatch.setattr(        "src.pipeline.etl_pipeline.row_to_json",        lambda row: row.to_dict(),    )
+```
+
+This verifies the repository receives rejected records with the correct execution ID.
+
+### **Test 2: Flush happens before rejected records are saved**
+
+```
+def test_pipeline_flushes_etl_run_before_saving_rejected_records(    monkeypatch,):    primary_session = MagicMock()    session_context = MagicMock()    session_context.__enter__.return_value = primary_session    monkeypatch.setattr(        "src.pipeline.etl_pipeline.SessionLocal",        MagicMock(return_value=session_context),    )    pipeline = ETLPipeline()    dataframe = pd.DataFrame(        {"patient_id": ["P001"]},    )    validation = SimpleNamespace(        valid_data=dataframe,        invalid_data=pd.DataFrame(),        issues=[],    )    pipeline._extract = MagicMock(return_value=dataframe)    pipeline._profile = MagicMock()    pipeline._transform = MagicMock(return_value=dataframe)    pipeline._validate = MagicMock(return_value=validation)    pipeline._load = MagicMock()    etl_run = MagicMock()    etl_run.id = 73    pipeline._save_pipeline_run = MagicMock(        return_value=etl_run,
+```
+
+This verifies the ETL run gets flushed before rejected records are saved.
+
+## **Step 5.7: Run the focused tests**
+
+Execute:
+
+```
+python -m pytest tests/test_etl_pipeline.py -v
+```
+
+Share the output.
+
+If these pass, we will add the rollback test, then run the complete suite and perform a live PostgreSQL execution.
+
+</details>
 
 </details>
 
