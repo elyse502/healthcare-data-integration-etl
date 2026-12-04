@@ -19273,6 +19273,42 @@ Do not generate or run migrations yet.
 
 Share the command output. We will inspect the connection before proceeding.
 
+<details>
+<summary>Next</summary>
+Excellent. Alembic successfully connected to your PostgreSQL database.
+
+The output confirms:
+
+- `PostgresqlImpl`: Alembic detected PostgreSQL.
+- `transactional DDL`: PostgreSQL supports transactional schema changes.
+- No revision identifier: Your database has not yet been assigned an Alembic migration revision.
+
+Database connection verified
+
+## **Step 7. Generate the initial migration baseline**
+
+There is an important detail in your project.
+
+Your three tables already exist because `create_database()` uses `Base.metadata.create_all()`. We must tell Alembic about the existing schema without attempting to recreate those tables.
+
+We will establish a baseline migration, then add our `etl_run_id` change as a separate migration.
+
+First, generate the baseline:
+
+```
+python -m alembic revision --autogenerate -m "baseline existing database schema"
+```
+
+Do not run `alembic upgrade` yet.
+
+Share the complete output.
+
+I want to inspect the generated migration before we proceed. Since your database already contains patient records and rejection history, we must avoid any operation that recreates or drops existing tables.
+
+One additional improvement: after establishing Alembic, we should remove automatic schema creation from the normal application startup path. Schema changes should go through migrations instead.
+
+</details>
+
 </details>
 
 </details>
