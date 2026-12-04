@@ -6,3 +6,7 @@ sources:
   hospital_b:
     type: xlsx
     path: data/raw/hospital_b/patients.xlsx
+
+  hospital_c:
+    type: json
+    path: data/raw/hospital_c/patients.json

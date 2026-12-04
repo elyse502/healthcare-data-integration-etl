@@ -17696,3 +17696,155 @@ This sequence avoids introducing orchestration code before we understand the sou
 </details>
 
 <br/><hr/><br/>
+
+<details>
+<summary><b>Sprint-29...</b></summary>
+
+These three files confirm that your project already supports source-specific column mappings for all three hospitals. You do not need to redesign the standardization layer.
+
+There is one important architectural improvement to make before orchestration: your YAML configuration should become the single source of truth for each hospital's extraction settings and file location.
+
+Currently, the extractor factory selects formats from file extensions, while the YAML contains a `type` field. We should use that configured type and verify it matches the file extension. This prevents configuration errors from silently selecting the wrong extractor.
+
+## **1. Updated architecture assessment**
+
+| Component            | Current state                | Next improvement                 |
+| -------------------- | ---------------------------- | -------------------------------- |
+| Hospital A mapping   | Implemented                  | Retain                           |
+| Hospital B mapping   | Implemented                  | Retain                           |
+| Hospital C mapping   | Implemented                  | Retain                           |
+| CSV extraction       | Implemented                  | Connect to configuration         |
+| Excel extraction     | Implemented                  | Connect to configuration         |
+| JSON extraction      | Implemented                  | Add Hospital C configuration     |
+| Source configuration | Partially implemented        | Add validation and orchestration |
+| Standardizer         | Uses source-specific mapping | Handle unknown sources clearly   |
+
+One more issue: `DataStandardizer` currently accesses `COLUMN_MAPPINGS[source_system]` directly. An unknown source raises a `KeyError`. We should eventually return a clear, descriptive error instead.
+
+## **2. Sprint 29 implementation plan**
+
+We will work in this order:
+
+1. Add Hospital C to `sources.yaml`.
+2. Strengthen `SourceConfigLoader` with configuration validation.
+3. Add tests for valid and invalid configurations.
+4. Update `ETLPipeline` to accept a configured source type.
+5. Create an orchestrator to process one or all configured sources.
+6. Update `main.py` to use the orchestrator.
+7. Test the full workflow and fix failed-run audit persistence.
+
+We will keep each change small and test it before moving on.
+
+## **Step 1. Complete and validate the source configuration**
+
+We will first make the YAML configuration complete and strengthen its loader.
+
+### **1.1 Update&#x20;**`config/sources.yaml`
+
+Replace the current contents with:
+
+```
+sources:
+  hospital_a:
+    type: csv
+    path: data/raw/hospital_a/patients.csv
+
+  hospital_b:
+    type: xlsx
+    path: data/raw/hospital_b/patients.xlsx
+
+  hospital_c:
+    type: json
+    path: data/raw/hospital_c/patients.json
+```
+
+Now all three hospitals have configured extraction formats and file paths.
+
+### **1.2 Improve&#x20;**`src/config/loader.py`
+
+Your existing loader checks whether a source exists. It does not validate the overall configuration or check whether the configured format matches the file extension.
+
+Replace the entire file with:
+
+```
+from pathlib import Pathimport yamlclass SourceConfigLoader:    """Loads and validates ETL source configuration from YAML."""    SUPPORTED_FORMATS = {        "csv": {".csv"},        "xlsx": {".xlsx", ".xls"},        "json": {".json"},    }    def __init__(self, config_path: Path):        self.config_path = Path(config_path)    def load(self) -> dict:        """Load and validate all configured sources."""        try:            with self.config_path.open(                "r",                encoding="utf-8",            ) as file:                config = yaml.safe_load(file)        except yaml.YAMLError as error:            raise ValueError(                f"Invalid YAML configuration: {error}"            ) from error        if not isinstance(config, dict):            raise ValueError(                "Configuration must contain a YAML mapping."
+```
+
+### **1.3 Understand what changed**
+
+We introduced a few important checks.
+
+| Check                   | Example                                    |
+| ----------------------- | ------------------------------------------ |
+| Configuration structure | `sources` must be a mapping                |
+| Empty configuration     | At least one source must exist             |
+| Source definition       | Every source must have a mapping           |
+| Source type             | Only CSV, XLSX and JSON are supported      |
+| File path               | Every source needs a non-empty path        |
+| Format consistency      | A JSON source must point to a `.json` file |
+
+Notice that we do not check whether the physical file exists yet. That check belongs in the extraction stage, where we can report a source-specific extraction error.
+
+### **1.4 Expand&#x20;**`tests/test_config_loader.py`
+
+Replace the existing test file with:
+
+```
+from pathlib import Pathimport pytestfrom src.config.loader import SourceConfigLoaderdef test_load_hospital_source():    loader = SourceConfigLoader(        Path("config/sources.yaml")    )    source = loader.get_source("hospital_a")    assert source["type"] == "csv"    assert source["path"] == "data/raw/hospital_a/patients.csv"def test_load_all_configured_sources():    loader = SourceConfigLoader(        Path("config/sources.yaml")    )    config = loader.load()    assert set(config["sources"]) == {        "hospital_a",        "hospital_b",        "hospital_c",    }def test_reject_unknown_source():    loader = SourceConfigLoader(        Path("config/sources.yaml")
+```
+
+## **2. Run the tests**
+
+From your project root:
+
+```
+pytest -v tests/test_config_loader.py
+```
+
+Expected result:
+
+6 tests expected to pass
+
+Then run the entire test suite:
+
+```
+pytest -v
+```
+
+The complete suite should now contain 10 tests, assuming your original five tests still pass.
+
+## **3. Commit the changes**
+
+After the tests pass:
+
+```
+git status
+git add config/sources.yaml src/config/loader.py tests/test_config_loader.py
+git commit -m "feat(config): validate configured ETL sources"
+```
+
+Verify your commit:
+
+```
+git log -3 --oneline
+```
+
+## **4. What comes next?**
+
+Our next task is to connect the configuration to `ETLPipeline`.
+
+Currently, `_extract()` uses the file extension to select an extractor. We will change the pipeline to accept the configured source type and path, then introduce an orchestrator that processes all configured hospitals.
+
+For now, complete Step 1 and share the output of:
+
+```
+pytest -v
+git status
+git log -3 --oneline
+```
+
+We will only proceed after confirming the configuration tests pass.
+
+</details>
+
+<br/><hr/><br/>
