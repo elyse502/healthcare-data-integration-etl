@@ -19567,6 +19567,74 @@ Then paste the test summary.
 
 Do not apply the migration yet. We will verify the migration code and tests first.
 
+<details>
+<summary>Next</summary>
+All 27 tests pass again. The explicit foreign-key name did not introduce regressions.
+
+The migration is ready for database application, subject to one important verification: we will confirm PostgreSQL preserves the existing 51 rejected records and leaves their new `etl_run_id` values as `NULL`.
+
+## **Step 4: Apply the migration**
+
+Run:
+
+```
+python -m alembic upgrade head
+```
+
+Expected output should show Alembic running revision `8eca51f2ffad` to `cb83a997ea91`.
+
+Then verify the current revision:
+
+```
+python -m alembic current
+```
+
+Expected:
+
+```
+cb83a997ea91 (head)
+```
+
+## **Step 4.1: Verify the PostgreSQL schema**
+
+Open your PostgreSQL database:
+
+```
+psql -U postgres -d healthcare_dw
+```
+
+Run these SQL queries one at a time:
+
+```
+\d rejected_records
+```
+
+Confirm the table now includes `etl_run_id`.
+
+Next, check the existing records:
+
+```
+SELECT
+    COUNT(*) AS total_rejected_records,
+    COUNT(etl_run_id) AS linked_records,
+    COUNT(*) FILTER (WHERE etl_run_id IS NULL) AS unlinked_records
+FROM rejected_records;
+```
+
+Expected before we update the pipeline:
+
+| Column                 | Expected |
+| ---------------------- | -------- |
+| total_rejected_records | 51       |
+| linked_records         | 0        |
+| unlinked_records       | 51       |
+
+The existing rejection history should remain intact.
+
+Share the migration output, Alembic revision, and SQL results. Then we will update the pipeline so every new rejected record references its ETL run.
+
+</details>
+
 </details>
 
 </details>
