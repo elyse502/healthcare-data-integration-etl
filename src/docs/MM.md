@@ -17567,6 +17567,130 @@ I will review them and establish:
 
 Our immediate goal is to turn your current configuration-driven source loading into a reliable, fully tested orchestration system.
 
+---
+
+<details>
+<summary>Next</summary>
+
+I have reviewed all six files. Your latest implementation gives us a clear picture of the next step.
+
+Your configuration loader currently reads source settings, but your ETL pipeline does not use those settings yet. The entry point still selects `hospital_a` manually and passes a hard-coded CSV path.
+
+This is the main gap we should address in the next sprint.
+
+## **1. Code review findings**
+
+### **What is already working**
+
+- YAML configuration defines hospital sources.
+- `SourceConfigLoader` reads configuration and checks whether a source exists.
+- `ExtractorFactory` selects an extractor based on the file path.
+- Your pipeline separates extraction, profiling, transformation, validation and loading.
+- Rejected records retain their validation reasons.
+- Database operations share one SQLAlchemy session.
+- Your settings module centralizes database environment variables.
+
+### **What needs attention**
+
+| Finding                                         | Why it matters                                                                                              |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Pipeline ignores `sources.yaml`                 | Configuration does not control execution yet                                                                |
+| `main.py` hard-codes hospital A                 | You cannot run all configured sources dynamically                                                           |
+| `SourceConfigLoader` lacks schema validation    | Invalid YAML configuration might fail later during execution                                                |
+| `hospital_c` is absent from YAML                | Your JSON extractor exists, but this source is not configured                                               |
+| Failed ETL runs are not explicitly committed    | The rollback removes the failed transaction, including its audit record unless you commit a new transaction |
+| Pipeline logs loaded rows but not rejected rows | Operational reporting is incomplete                                                                         |
+| Only five tests exist                           | Database and end-to-end behaviour need stronger coverage                                                    |
+
+There is also a subtle issue with the failed-run logic.
+
+Your exception handler calls `rollback()`, then saves a failed run. The `with SessionLocal()` context closes the session, but your code does not explicitly commit the new failed-run record. We should fix and test this before relying on the audit history.
+
+## **2. Proposed Sprint 29 scope**
+
+Branch: `feat/config-driven-pipeline-orchestration`
+
+I recommend we finish this feature before introducing Airflow or API integrations.
+
+Our target architecture:
+
+**config/sources.yaml**
+
+Defines configured hospital sources
+
+**SourceConfigLoader**
+
+Loads and validates source configuration
+
+**ETL Orchestrator**
+
+Selects and processes configured sources
+
+**Hospital A**
+
+CSV
+
+**Hospital B**
+
+Excel
+
+**Hospital C**
+
+JSON
+
+**Existing ETL Pipeline**
+
+Extract → Profile → Transform → Validate → Load
+
+### **Sprint 29 deliverables**
+
+1. Validate YAML configuration before execution.
+2. Add all three hospital sources to the configuration.
+3. Process configured sources without hard-coded paths in `main.py`.
+4. Allow one source failure without automatically stopping the remaining sources.
+5. Record execution status and counts for each source.
+6. Add automated tests for configuration and orchestration.
+7. Fix failed-run audit persistence.
+
+## **3. Before changing code, inspect three more files**
+
+There is one architectural dependency I want to verify first.
+
+Your `DataStandardizer` needs to know how each hospital names its columns. Otherwise, the orchestrator might successfully read all three files but fail during transformation.
+
+Please share:
+
+```
+src/transform/mappings.py
+src/transform/standardizer.py
+src/extract/factory.py
+```
+
+These will help me determine:
+
+- Whether hospital A and B already have column mappings.
+- Whether hospital C needs a new mapping.
+- Whether extractor selection uses file extensions or configured types.
+- How to pass source-specific configuration through the pipeline cleanly.
+
+## **4. Git workflow**
+
+If you have not created the feature branch yet, run:
+
+```
+git switch main
+git pull origin main
+git switch -c feat/config-driven-pipeline-orchestration
+```
+
+We will make small commits as we complete each part of Sprint 29.
+
+Our first implementation will strengthen `SourceConfigLoader`, followed by its tests. Then we will connect the configuration to the pipeline.
+
+This sequence avoids introducing orchestration code before we understand the source-specific transformation requirements.
+
+</details>
+
 </details>
 
 </details>
