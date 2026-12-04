@@ -18919,6 +18919,28 @@ We will use the actual execution results to verify the complete flow, including 
 
 The core multi-source orchestration implementation is complete. The next milestone is validating the complete application against PostgreSQL with all three configured sources.
 
+<details>
+<summary>Next...</summary>
+The baseline migration is empty, which is the expected result. Alembic found no schema differences between your existing PostgreSQL tables and your SQLAlchemy models.
+
+We will now mark the existing database as being at this baseline revision. This records the migration state without executing table creation or modification.
+
+Run:
+
+```
+python -m alembic stamp head
+```
+
+Then verify the recorded revision:
+
+```
+python -m alembic current
+```
+
+Share both command outputs. We will then add the nullable `etl_run_id` foreign key to the model and generate a separate migration.
+
+</details>
+
 </details>
 
 </details>
