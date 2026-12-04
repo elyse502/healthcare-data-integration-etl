@@ -19744,6 +19744,72 @@ Do not run the live ETL pipeline yet. We should first review the implementation 
 
 No commit yet. I will provide the conventional commit after the implementation and verification pass.
 
+<details>
+<summary>Next</summary>
+All 27 existing tests pass. Good progress.
+
+Before adding tests, I want to correct one detail in the implementation I gave you. The current `run()` method calls `context.tracker.build()` a second time solely to obtain `completed_at`. This creates an unnecessary ETLRun object.
+
+A cleaner design keeps timestamp management inside `ETLRunTracker`.
+
+## **Step 5.4: Improve ETL run completion tracking**
+
+Open:
+
+```
+src/monitoring/run_tracker.py
+```
+
+Replace the complete file with:
+
+```
+from datetime import UTC, datetimefrom src.database.models import ETLRunclass ETLRunTracker:    """Builds and updates ETL execution records."""    def __init__(self):        self.started_at = datetime.now(UTC)    def build(        self,        source_system: str,        source_file: str,        extracted: int,        loaded: int,        duration: float,        status: str,        error_message: str | None = None,    ) -> ETLRun:        """Build an ETL execution record."""        return ETLRun(            source_system=source_system,            source_file=source_file,            status=status,            extracted_records=extracted,            loaded_records=loaded,            duration_seconds=duration,            started_at=self.started_at,            completed_at=datetime.now(UTC),            error_message=error_message,        )
+```
+
+Now return to:
+
+```
+src/pipeline/etl_pipeline.py
+```
+
+Find this block near the end of the successful execution path:
+
+```
+run.loaded_records = context.loaded_recordsrun.duration_seconds = context.timer.total_timerun.completed_at = context.tracker.build(    source_system=source_system,    source_file=str(source),    extracted=context.extracted_records,    loaded=context.loaded_records,    duration=context.timer.total_time,    status="SUCCESS",).completed_at
+```
+
+Replace it with:
+
+```
+context.tracker.complete(    run=run,    loaded=context.loaded_records,    duration=context.timer.total_time,)
+```
+
+This keeps ETL execution lifecycle logic in one class.
+
+## **Step 5.5: Inspect the existing pipeline tests**
+
+Before writing new tests, share the complete contents of:
+
+```
+tests/test_etl_pipeline.py
+```
+
+I want to build on your existing fixtures and mocking patterns rather than introduce duplicate test infrastructure.
+
+Our next tests should verify:
+
+- Rejected records receive the correct `etl_run_id`.
+- The ETL run is flushed before rejected records are saved.
+- Successful runs retain accurate record counts.
+- A failed transaction does not leave rejected records behind.
+- Failure audit records still persist independently.
+
+We will run the expanded suite before the live PostgreSQL test.
+
+No commit yet.
+
+</details>
+
 </details>
 
 </details>
