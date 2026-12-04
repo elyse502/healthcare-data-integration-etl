@@ -19177,6 +19177,58 @@ This gives you a repeatable way to update development, testing, and production d
 
 Once you share the command outputs, we will configure Alembic to use your existing SQLAlchemy models and database settings.
 
+<details>
+<summary>Next</summary>
+
+Dependency verification passed. Alembic is installed correctly, and pip reports no broken requirements.
+
+## **Step 4. Initialize Alembic**
+
+From your project root, run:
+
+```
+python -m alembic init alembic
+```
+
+This generates the migration structure:
+
+```
+healthcare-data-integration-etl/
+│
+├── alembic/
+│   ├── versions/
+│   ├── env.py
+│   ├── README
+│   └── script.py.mako
+│
+├── alembic.ini
+├── src/
+├── tests/
+├── main.py
+└── requirements.txt
+```
+
+Here is what the important files do:
+
+- `alembic.ini` holds Alembic configuration.
+- `env.py` connects Alembic to your SQLAlchemy models and database.
+- `versions/` stores individual migration scripts.
+- `script.py.mako` defines the template for new migrations.
+
+Do not edit these files yet.
+
+After initialization, run:
+
+```
+git status
+```
+
+Then share the output and confirm whether Alembic generated the expected files.
+
+Next, we will configure `env.py` to import your existing `Base.metadata` and database settings.
+
+</details>
+
 </details>
 
 </details>
