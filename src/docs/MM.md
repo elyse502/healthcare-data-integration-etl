@@ -20188,6 +20188,60 @@ The SQL output should contain the initial table definitions followed by the incr
 
 Send me the output. We will then finish the migration review and prepare your conventional commit.
 
+<details>
+<summary>Next...</summary>
+Excellent. Your migration chain now passes the key checks.
+
+### **1. What the results confirm**
+
+- `alembic upgrade head` completed without errors.
+- Your existing database remains at revision `cb83a997ea91 (head)`.
+- The baseline migration generates all three initial tables:
+  - `patients`
+  - `etl_runs`
+  - `rejected_records`
+- The second migration adds `etl_run_id`, its index, and the foreign key with `ON DELETE SET NULL`.
+- The generated SQL includes the correct migration order.
+
+Your migration setup now supports both existing and fresh databases.
+
+**Important distinction:** Your current database was already stamped at the baseline revision. The successful offline SQL generation confirms the complete migration chain, but does not yet prove a fresh database migration works against a live PostgreSQL instance.
+
+### **2. Final verification**
+
+Run these commands:
+
+```
+python -m pytest -v
+python -m alembic current
+git diff --check
+git status --short
+git diff --stat
+```
+
+Share the outputs with me.
+
+I will review the final working tree and migration files before we commit. We should preserve your existing database and avoid testing the migration by downgrading your current database.
+
+### **3. Planned commit**
+
+Once the final checks pass, use:
+
+`feat(audit): associate rejected records with ETL runs`
+
+The commit will cover:
+
+- Alembic migration setup and initial schema.
+- Rejected-record relationship with ETL runs.
+- Rejection-to-execution traceability.
+- ETL execution metrics and transaction handling.
+- Failure auditing and rollback protection.
+- Tests for the new audit behaviour.
+
+We will commit only after the final review.
+
+</details>
+
 </details>
 
 <br/><hr/><br/>
