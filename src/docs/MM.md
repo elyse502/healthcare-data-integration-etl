@@ -17845,6 +17845,176 @@ git log -3 --oneline
 
 We will only proceed after confirming the configuration tests pass.
 
+---
+
+<details>
+<summary>Follow-up</summary>
+
+Excellent. Sprint 29, Step 1 is complete.
+
+10/10 tests passing
+
+Your results confirm three things:
+
+- All six configuration loader tests pass.
+- Your original five tests still pass.
+- Your feature branch is clean, and the configuration validation commit is recorded.
+
+Your latest commit is:
+
+```
+7a42c70 feat(config): validate configured ETL sources
+```
+
+We should now connect the configuration to the actual ETL execution.
+
+## **Step 2. Make extraction configuration-driven**
+
+Currently, your `ETLPipeline` receives a file path and uses its extension to select an extractor.
+
+We want the pipeline to receive the configured source details instead.
+
+Before changing the pipeline, I want to inspect two files to avoid breaking existing extractor behaviour.
+
+Please share:
+
+1. `src/extract/csv_extractor.py`
+2. `src/extract/excel_extractor.py`
+3. `src/extract/json_extractor.py`
+
+I will then guide you through updating `ExtractorFactory` and `ETLPipeline` so each hospital uses its YAML configuration.
+
+Our target execution will look like this:
+
+```
+main.py
+   |
+   v
+SourceConfigLoader
+   |
+   v
+ETL Orchestrator
+   |
+   +---- Hospital A --> CSV Extractor
+   |
+   +---- Hospital B --> Excel Extractor
+   |
+   +---- Hospital C --> JSON Extractor
+                         |
+                         v
+                    ETL Pipeline
+                         |
+                         v
+                 PostgreSQL Database
+```
+
+One source should be processed independently of the others. If Hospital B fails, the orchestrator should record the failure and continue processing Hospital C.
+
+We will implement and test that behaviour after confirming your extractor interfaces.
+
+<details>
+<summary>Then</summary>
+
+Your extractors have a consistent interface. All three implement `extract(source: Path)` and return a Pandas DataFrame. This is good. We should preserve that interface.
+
+I noticed two issues worth addressing before orchestration:
+
+1. `JSONExtractor` assumes every JSON file contains `patient_id` and `phone`. This couples extraction to Hospital C's schema. Extraction should read the source data without assuming which hospital supplied it.
+2. `ExtractorFactory` currently selects an extractor from the file extension. We want the YAML `type` to determine the extractor, with the extension checked against the configured type.
+
+We will keep extraction separate from standardization. The extractor reads source data. The standardizer converts source-specific column names into the common schema.
+
+## **Step 2A. Make JSON extraction source-independent**
+
+Open `src/extract/json_extractor.py`.
+
+Replace its contents with:
+
+```
+import jsonfrom pathlib import Pathimport pandas as pdfrom src.extract.base import BaseExtractorclass JSONExtractor(BaseExtractor):    """Extract data from JSON files."""    def extract(self, source: Path) -> pd.DataFrame:        with Path(source).open("r", encoding="utf-8") as file:            data = json.load(file)        if not isinstance(data, (list, dict)):            raise ValueError(                "JSON source must contain a list or dictionary."            )        return pd.DataFrame(data)
+```
+
+### **Why remove the identifier conversions?**
+
+Your previous implementation contained:
+
+```
+dataframe["patient_id"] = dataframe["patient_id"].astype("string")dataframe["phone"] = dataframe["phone"].astype("string")
+```
+
+Those columns belong to Hospital C's current schema. The extractor should not depend on them.
+
+Your transformation and standardization layers should handle source-specific requirements.
+
+One important data-quality rule: JSON patient identifiers and phone numbers should be represented as strings in the source file. For example:
+
+```
+[
+  {
+    "patient_id": "00125",
+    "phone": "0788123456"
+  }
+]
+```
+
+This preserves leading zeros.
+
+## **Step 2B. Add JSON extractor tests**
+
+Create a new file:
+
+`tests/test_json_extractor.py`
+
+Add:
+
+```
+        encoding="utf-8",    )    extractor = JSONExtractor()    dataframe = extractor.extract(source)    assert len(dataframe) == 1    assert dataframe.loc[0, "patient_id"] == "00125"    assert dataframe.loc[0, "phone"] == "0788123456"def test_extract_json_without_patient_specific_columns(tmp_path):    source = tmp_path / "facilities.json"    records = [        {            "facility_name": "Hospital A",            "district": "Gasabo",        }    ]    source.write_text(        json.dumps(records),        encoding="utf-8",    )    extractor = JSONExtractor()    dataframe = extractor.extract(source)    assert len(dataframe) == 1    assert "facility_name" in dataframe.columns    assert "district" in dataframe.columnsdef test_reject_invalid_json_structure(tmp_path):    source = tmp_path / "patients.json"    source.write_text(        json.dumps("invalid records"),        encoding="utf-8",    )    extractor = JSONExtractor()    import pytest    with pytest.raises(ValueError, match="list or dictionary"):        extractor.extract(source)
+```
+
+## **Step 2C. Run the tests**
+
+```
+pytest -v tests/test_json_extractor.py
+```
+
+Expected: 3 passing tests.
+
+Then run:
+
+```
+pytest -v
+```
+
+Expected: 13 passing tests.
+
+## **Step 2D. Commit**
+
+After all tests pass:
+
+```
+git add src/extract/json_extractor.py tests/test_json_extractor.py
+
+git commit -m "refactor(extract): decouple JSON extraction from source schema"
+```
+
+## **What comes next**
+
+We will update `ExtractorFactory` to accept the configured source type:
+
+```
+ExtractorFactory.create(source_type)
+```
+
+Then we will update `ETLPipeline` to receive both the configured file path and type.
+
+We will not modify the orchestrator yet. First, we need reliable configuration-driven extraction.
+
+Share your test results and latest commit after completing this step.
+
+</details>
+
+</details>
+
 </details>
 
 <br/><hr/><br/>
