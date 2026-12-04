@@ -19122,6 +19122,63 @@ We will then implement the database change safely, add tests for rejected-record
 
 Sprint 29 is still our current focus. We are strengthening auditability before moving to the next engineering milestone.
 
+<details>
+<summary>Next...</summary>
+Good. Your project currently uses SQLAlchemy's `Base.metadata.create_all()` to create tables.
+
+There is one important limitation: `create_all()` creates missing tables, but it does not add new columns to existing tables. We need a controlled schema migration.
+
+For this project, I recommend introducing Alembic rather than relying on manual SQL changes as the schema grows.
+
+We will use Alembic to:
+
+- Add `etl_run_id` to `rejected_records`.
+- Preserve all 51 existing records.
+- Add a foreign key to `etl_runs.id`.
+- Allow NULL values for historical records.
+- Associate new rejection records with their execution.
+
+## **Step 1. Install Alembic**
+
+From your activated virtual environment, run:
+
+```
+python -m pip install alembic
+```
+
+Verify installation:
+
+```
+python -m alembic --version
+```
+
+Then inspect your dependencies and working tree:
+
+```
+Get-Content requirements.txt
+git status
+```
+
+Do not modify `models.py` or `init_db.py` yet.
+
+## **Why we are doing this**
+
+Alembic tracks database schema changes through numbered migration files.
+
+For example:
+
+```
+alembic/
+    versions/
+        001_add_etl_run_id_to_rejected_records.py
+```
+
+This gives you a repeatable way to update development, testing, and production databases without dropping existing tables.
+
+Once you share the command outputs, we will configure Alembic to use your existing SQLAlchemy models and database settings.
+
+</details>
+
 </details>
 
 </details>
