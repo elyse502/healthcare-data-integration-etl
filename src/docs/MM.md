@@ -19011,6 +19011,119 @@ Share the outputs.
 
 We are still working on Sprint 29, specifically data integrity and auditability. Our next implementation will connect rejected records to individual ETL executions without destroying your existing rejection history. We will handle the database schema change carefully so existing records remain intact.
 
+<details>
+<summary>Then</summary>
+Thanks. I have reviewed the execution flow. We now understand the persistence problem and how to improve the design.
+
+## **1. Findings from your implementation**
+
+Your pipeline currently follows this sequence:
+
+1. Extract source data.
+2. Profile and transform records.
+3. Validate records.
+4. Save rejected records.
+5. Load valid records.
+6. Create and save the ETL run.
+7. Commit the transaction.
+
+The rejected records and successful ETL run share the same database session and transaction.
+
+This gives us an important opportunity: we should associate rejected records with the ETL run responsible for them.
+
+## **2. Recommended database design**
+
+I recommend adding an `etl_run_id` foreign key to `rejected_records`.
+
+The relationship will look like this:
+
+```
+
+ETLRun
+------
+id (PK)
+source_system
+source_file
+status
+started_at
+completed_at
+
+       1
+       |
+       | One execution produces
+       | zero or many rejected records
+       |
+       *
+
+RejectedRecord
+--------------
+id (PK)
+etl_run_id (FK)
+source_system
+reason
+payload
+
+```
+
+This gives you:
+
+- Traceability from each rejected record to its execution.
+- Accurate rejection counts per ETL run.
+- Historical records without unnecessary deletion.
+- A foundation for data-quality reports.
+
+We will preserve your existing 51 rejected records. Their new `etl_run_id` values will initially be NULL because their original execution IDs are not reliably available from the current schema.
+
+For future executions, every rejected record will reference its ETL run.
+
+## **3. One important transaction detail**
+
+We should create the ETL run before saving rejected records.
+
+The pipeline will then:
+
+1. Create the ETL run.
+2. Flush the session to obtain its database ID.
+3. Save rejected records with the new `etl_run_id`.
+4. Load valid records.
+5. Update the run status and counts.
+6. Commit everything together.
+
+If processing fails, the transaction rolls back. A separate audit session records the failed run, as your existing implementation already does.
+
+This design keeps successful records, rejected records, and successful execution history consistent.
+
+## **4. Before implementation, inspect database initialization**
+
+I want to establish how your project manages schema changes. Adding a column to your SQLAlchemy model alone will not update an existing PostgreSQL table.
+
+Please run:
+
+```
+Get-Content src/database/init_db.py
+```
+
+Then show your test directory:
+
+```
+Get-ChildItem tests -Recurse -File |
+    Select-Object FullName
+```
+
+Also inspect the current database connection configuration:
+
+```
+Get-Content src/database/connection.py
+```
+
+Share those outputs.
+
+We will then implement the database change safely, add tests for rejected-record-to-run relationships, and verify that your existing rejection history remains intact.
+
+Sprint 29 is still our current focus. We are strengthening auditability before moving to the next engineering milestone.
+
+</details>
+
 </details>
 
 <br/><hr/><br/>
