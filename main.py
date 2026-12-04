@@ -7,12 +7,13 @@ from src.pipeline.etl_pipeline import ETLPipeline
 def main():
     # Create tables first
     create_database()
-    
+
     pipeline = ETLPipeline()
 
     dataframe = pipeline.run(
         source=Path("data/raw/hospital_a/patients.csv"),
         source_system="hospital_a",
+        source_type="csv",
     )
 
     if dataframe is not None:
