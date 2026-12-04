@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+
 from src.database.connection import SessionLocal
 from src.database.models import RejectedRecord
 from src.extract.factory import ExtractorFactory
@@ -132,8 +134,13 @@ class ETLPipeline:
         source_system: str,
         status: str,
         error_message: str | None = None,
+        session: Session | None = None,
     ):
-        repository = ETLRunRepository(context.session)
+        """Persist an ETL execution record."""
+
+        active_session = session if session is not None else context.session
+
+        repository = ETLRunRepository(active_session)
 
         run = context.tracker.build(
             source_system=source_system,
@@ -222,14 +229,31 @@ class ETLPipeline:
                 return validation.valid_data
             except Exception as error:
                 context.session.rollback()
+
                 logger.exception("Pipeline execution failed")
 
-                self._save_pipeline_run(
-                    context=context,
-                    source=source,
-                    source_system=source_system,
-                    status="FAILED",
-                    error_message=str(error),
-                )
+                try:
+                    with SessionLocal() as audit_session:
+                        self._save_pipeline_run(
+                            context=context,
+                            source=source,
+                            source_system=source_system,
+                            status="FAILED",
+                            error_message=str(error),
+                            session=audit_session,
+                        )
+
+                        audit_session.commit()
+
+                        logger.info(
+                            "Failed ETL run recorded for source: %s",
+                            source_system,
+                        )
+
+                except Exception:
+                    logger.exception(
+                        "Failed to persist the ETL failure record for source: %s",
+                        source_system,
+                    )
 
                 raise

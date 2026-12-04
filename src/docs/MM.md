@@ -18363,6 +18363,266 @@ One important issue for our next stage: your failure handler rolls back the data
 
 Share your test results and latest Git status before we proceed.
 
+<details>
+<summary>Next</summary>
+Let's continue with Sprint 29.
+
+We are now addressing the failed ETL run transaction handling before building multi-source orchestration.
+
+## **Step 1. Understand the transaction problem**
+
+Your current exception handler follows this sequence:
+
+1. An error occurs during ETL execution.
+2. `context.session.rollback()` reverses the current transaction.
+3. `_save_pipeline_run()` creates a `FAILED` run record.
+4. The exception gets re-raised.
+
+The problem is step 3. SQLAlchemy does not automatically commit the new failed-run record. When the session closes, the record is at risk of being lost.
+
+Our target behavior:
+
+```
+
+ETL execution fails
+       |
+       v
+Rollback failed transaction
+       |
+       v
+Create FAILED run record
+       |
+       v
+Commit failed-run record
+       |
+       v
+Re-raise original exception
+
+```
+
+We also need to handle a second failure. For example, PostgreSQL itself might be unavailable when we try to save the failed-run record. Such a failure must not hide the original ETL error.
+
+## **Step 2. Inspect four files**
+
+Before changing code, let's inspect the database session configuration and run repository.
+
+Run these commands from your project root:
+
+1\. `src/database/connection.py`
+
+```
+Get-Content src/database/connection.py
+```
+
+2\. `src/load/run_repository.py`
+
+```
+Get-Content src/load/run_repository.py
+```
+
+3\. `src/pipeline/context.py`
+
+```
+Get-Content src/pipeline/context.py
+```
+
+4\. `src/database/models.py`
+
+```
+Get-Content src/database/models.py
+```
+
+Share the outputs.
+
+## **What we will implement**
+
+After reviewing those files, we will:
+
+- Persist failed-run records in a separate transaction after rollback.
+- Prevent audit-record persistence errors from replacing the original ETL exception.
+- Add tests for successful failure-record persistence.
+- Add a test for failure while saving the audit record.
+- Verify the full test suite.
+
+We will keep the existing successful pipeline behavior intact.
+
+This step matters because our upcoming orchestrator needs reliable execution records for every source, including sources whose processing fails.
+
+<details>
+<summary>Then</summary>
+Thanks. These files confirm the transaction design we need.
+
+Your `SessionLocal` factory supports independent database sessions. We will use this to save failed ETL run records in a separate transaction.
+
+This is safer than reusing the original session because the original transaction has already failed.
+
+## **Step 1. Update&#x20;**`src/pipeline/etl_pipeline.py`
+
+We will make a small change to `_save_pipeline_run()` and the exception handler.
+
+### **A. Import SQLAlchemy Session**
+
+At the top of `src/pipeline/etl_pipeline.py`, add:
+
+```
+from sqlalchemy.orm import Session
+```
+
+### **B. Update&#x20;**`_save_pipeline_run()`
+
+Replace your existing method with:
+
+```
+def _save_pipeline_run(    self,    context: PipelineContext,    source: Path,    source_system: str,    status: str,    error_message: str | None = None,    session: Session | None = None,):    """Persist an ETL execution record."""    active_session = (        session if session is not None else context.session    )    repository = ETLRunRepository(active_session)    run = context.tracker.build(        source_system=source_system,        source_file=str(source),        extracted=context.extracted_records,        loaded=context.loaded_records,        duration=context.timer.total_time,        status=status,        error_message=error_message,    )    repository.save(run)
+```
+
+Notice the new `session` parameter.
+
+- During successful execution, the method uses `context.session`.
+- During failed execution, we will supply a separate session.
+
+This keeps the successful execution flow unchanged.
+
+### **C. Update the exception handler**
+
+Find the existing exception handler at the bottom of `run()`:
+
+```
+except Exception as error:    context.session.rollback()    logger.exception("Pipeline execution failed")    self._save_pipeline_run(        context=context,        source=source,        source_system=source_system,        status="FAILED",        error_message=str(error),    )    raise
+```
+
+Replace it with:
+
+```
+except Exception as error:    context.session.rollback()    logger.exception("Pipeline execution failed")    try:        with SessionLocal() as audit_session:            self._save_pipeline_run(                context=context,                source=source,                source_system=source_system,                status="FAILED",                error_message=str(error),                session=audit_session,            )            audit_session.commit()            logger.info(                "Failed ETL run recorded for source: %s",                source_system,            )    except Exception:        logger.exception(            "Failed to persist the ETL failure record for source: %s",            source_system,        )    raise
+```
+
+### **Why this implementation matters**
+
+Consider a failure while processing Hospital B.
+
+```
+
+Hospital B ETL execution
+        |
+        v
+      ERROR
+        |
+        v
+Rollback original transaction
+        |
+        v
+Open independent audit session
+        |
+        v
+Save FAILED execution record
+        |
+        v
+Commit audit transaction
+        |
+        v
+Re-raise original ETL exception
+
+```
+
+There are two important protections:
+
+1. A failed ETL transaction does not affect the independent audit transaction.
+2. If saving the audit record also fails, the original ETL exception still propagates.
+
+The nested `try/except` ensures the second failure does not replace the first.
+
+## **Step 2. Add tests**
+
+Create or update:
+
+`tests/test_etl_pipeline.py`
+
+Keep your existing `test_extract_uses_configured_source_type` test.
+
+Add these imports:
+
+```
+from unittest.mock import MagicMockimport pytestfrom src.pipeline.etl_pipeline import ETLPipeline
+```
+
+You already have some of these imports. Avoid duplicating them.
+
+Now add the following tests.
+
+### **Test 1. Failed ETL execution persists an audit record**
+
+```
+def test_failed_pipeline_persists_failure_record(monkeypatch):    primary_session = MagicMock()    audit_session = MagicMock()    primary_context = MagicMock()    primary_context.__enter__.return_value = primary_session    audit_context = MagicMock()    audit_context.__enter__.return_value = audit_session    session_factory = MagicMock(        side_effect=[primary_context, audit_context]    )    monkeypatch.setattr(        "src.pipeline.etl_pipeline.SessionLocal",        session_factory,    )    pipeline = ETLPipeline()    pipeline._extract = MagicMock(        side_effect=RuntimeError("Extraction failed")    )    save_run = MagicMock()    monkeypatch.setattr(        pipeline,        "_save_pipeline_run",        save_run,    )    with pytest.raises(RuntimeError, match="Extraction failed"):        pipeline.run(            source=Path("patients.csv"),            source_system="hospital_a",            source_type="csv",        )    primary_session.rollback.assert_called_once()    audit_session.commit.assert_called_once()    assert save_run.call_count == 1    saved_arguments = save_run.call_args.kwargs    assert saved_arguments["status"] == "FAILED"    assert saved_arguments["error_message"] == "Extraction failed"    assert saved_arguments["session"] is audit_session
+```
+
+### **Test 2. Preserve the original exception if audit persistence fails**
+
+```
+def test_original_error_survives_failure_record_error(monkeypatch):    primary_session = MagicMock()    audit_session = MagicMock()    primary_context = MagicMock()    primary_context.__enter__.return_value = primary_session    audit_context = MagicMock()    audit_context.__enter__.return_value = audit_session    session_factory = MagicMock(        side_effect=[primary_context, audit_context]    )    monkeypatch.setattr(        "src.pipeline.etl_pipeline.SessionLocal",        session_factory,    )    pipeline = ETLPipeline()    pipeline._extract = MagicMock(        side_effect=RuntimeError("Original extraction error")    )    monkeypatch.setattr(        pipeline,        "_save_pipeline_run",        MagicMock(side_effect=RuntimeError("Audit persistence error")),    )    with pytest.raises(        RuntimeError,        match="Original extraction error",    ):        pipeline.run(
+```
+
+Add `from pathlib import Path` if your test file does not already import it.
+
+### **What these tests prove**
+
+| Test                       | Expected behavior                 |
+| -------------------------- | --------------------------------- |
+| Failure record persistence | Independent audit session commits |
+| Audit persistence failure  | Original ETL exception survives   |
+
+These tests use mocked sessions. They do not require a running PostgreSQL server.
+
+## **Step 3. Run the tests**
+
+Start with:
+
+```
+pytest -v tests/test_etl_pipeline.py
+```
+
+Then:
+
+```
+pytest -v
+```
+
+Your expected total is 22 passing tests.
+
+If both tests pass, inspect the changes:
+
+```
+git diff
+git status
+```
+
+Commit:
+
+```
+git add src/pipeline/etl_pipeline.py tests/test_etl_pipeline.py
+
+git commit -m "fix(pipeline): persist failed ETL runs independently"
+```
+
+Then verify:
+
+```
+git status
+git log -1
+```
+
+## **What follows this task?**
+
+Once we verify the implementation, we will move to multi-source orchestration.
+
+The goal is to read all three hospitals from `config/sources.yaml`, execute each source independently, record its outcome, and continue processing when one source fails.
+
+That will complete the central orchestration functionality of Sprint 29.
+
+</details>
+
+</details>
+
 </details>
 
 </details>
