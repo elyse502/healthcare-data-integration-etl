@@ -19633,6 +19633,42 @@ The existing rejection history should remain intact.
 
 Share the migration output, Alembic revision, and SQL results. Then we will update the pipeline so every new rejected record references its ETL run.
 
+<details>
+<summary>Next...</summary>
+
+The migration succeeded, and PostgreSQL confirms the schema matches our design.
+
+- Alembic is at `cb83a997ea91 (head)`.
+- `rejected_records.etl_run_id` exists and allows `NULL`.
+- The named foreign key and index exist.
+- All 51 existing rejected records remain intact.
+- All 51 have `etl_run_id = NULL`, as expected.
+
+We are ready to connect new rejection events to their ETL execution records.
+
+## **Step 5: Link rejected records to their ETL run**
+
+We need to adjust the transaction sequence:
+
+1. Extract, transform, and validate the source data.
+2. Create an `ETLRun` record and flush the session to obtain its database ID.
+3. Save rejected records with the new `etl_run_id`.
+4. Load valid patient records.
+5. Update the ETL run's final counts and timing.
+6. Commit everything in one transaction.
+
+This ensures each rejected record points to the exact execution which produced the rejection.
+
+Before changing the pipeline, please share the complete contents of:
+
+```
+src/monitoring/run_tracker.py
+```
+
+I want to inspect how your tracker builds timestamps, counts, and execution status. We will preserve its existing behavior while introducing the relationship.
+
+</details>
+
 </details>
 
 </details>
