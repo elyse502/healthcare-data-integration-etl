@@ -16792,3 +16792,661 @@ Complete Step 1 first and commit it. Then we will refactor `main.py` so it consu
 </details>
 
 <br/><hr/><br/>
+
+<details>
+<summary><b>Progress</b></summary>
+
+Yes. After reviewing the development history, I think we've built a solid foundation. However, I also see several important engineering areas we should address before declaring this project portfolio-ready.
+
+My recommendation is that we pause adding new features for a moment and conduct a proper engineering review.
+
+I want us to approach this from two perspectives:
+
+1. **Senior Data Engineer:** Is the architecture reliable, maintainable, scalable, and suitable for real-world ETL workloads?
+2. **Technical Recruiter:** Does the project demonstrate the practical skills expected from someone applying for a Python ETL / Data Integration Engineer position?
+
+There is one important distinction: having a working ETL pipeline is different from having a production-oriented data integration platform.
+
+Our next objective should be to bridge that gap.
+
+# **1. What we've already accomplished**
+
+Based on our previous development sessions, here's my assessment of the functionality we've implemented.
+
+Strong foundation
+
+| Component                              | Progress                                  |
+| -------------------------------------- | ----------------------------------------- |
+| CSV, Excel and JSON extraction         | Implemented                               |
+| Modular extraction architecture        | Implemented                               |
+| Source-specific column standardization | Implemented                               |
+| Data cleaning and normalization        | Implemented                               |
+| Dataset profiling                      | Implemented                               |
+| Reusable validation engine             | Implemented                               |
+| Missing patient ID validation          | Implemented                               |
+| Duplicate patient ID validation        | Implemented                               |
+| Gender validation                      | Implemented                               |
+| Date of birth validation               | Implemented                               |
+| Phone number validation                | Implemented                               |
+| Multiple validation errors per record  | Implemented                               |
+| Valid and rejected record separation   | Implemented                               |
+| Rejected record persistence            | Implemented                               |
+| PostgreSQL integration                 | Implemented                               |
+| SQLAlchemy repositories                | Implemented                               |
+| Idempotent loading using upserts       | Implemented                               |
+| ETL execution history                  | Implemented                               |
+| Pipeline execution timing              | Implemented                               |
+| Logging and error handling             | Implemented                               |
+| Automated unit tests                   | Started                                   |
+| Database transaction management        | Implemented                               |
+| Configuration-driven orchestration     | Planned, initial implementation discussed |
+
+These are meaningful accomplishments.
+
+In particular, separating extraction, transformation, validation, loading, and persistence into independent components demonstrates good software engineering practices.
+
+You have also worked with concepts such as repository patterns, configuration management, idempotency, database transactions, and reusable validation rules.
+
+Those are valuable interview topics.
+
+# **2. Important engineering areas I think we've missed**
+
+This is where I want us to pay particular attention.
+
+Your target role involves integrating national health information systems into a centralized data warehouse, supporting interoperability, APIs, infrastructure reliability, and analytics.
+
+Our current project demonstrates the ETL fundamentals, but several areas of the actual job description are not yet represented strongly enough.
+
+Here are the gaps I would prioritize.
+
+## **Gap 1: Incremental extraction and watermark management**
+
+High priority
+
+We've implemented database upserts, which address duplicate records during loading.
+
+But there is another important concept: incremental extraction.
+
+Consider a hospital system containing 500,000 patient records.
+
+Every night, your pipeline extracts all 500,000 records, transforms them, validates them, and loads them again.
+
+This wastes processing time and database resources.
+
+A better approach is to extract only records modified since the previous successful execution.
+
+For example:
+
+```
+Previous successful execution:
+2026-12-03 23:00:00
+
+Next execution:
+2026-12-04 23:00:00
+
+Extract records where:
+updated_at > last_successful_extraction
+```
+
+We should introduce:
+
+- Watermark management.
+- Last successful extraction timestamps.
+- Incremental extraction.
+- Safe recovery after failed executions.
+- Full-refresh extraction when necessary.
+
+**Why recruiters will appreciate this:**
+
+You will demonstrate an understanding of incremental data processing, not simply reading files and inserting records.
+
+## **Gap 2: API-based data extraction**
+
+High priority
+
+Our current extraction architecture focuses primarily on files.
+
+But the job description explicitly mentions integrating national health information systems and developing APIs and interfaces.
+
+We should introduce a reusable REST API extractor.
+
+For example:
+
+```
+Hospital A API ─────┐
+Hospital B API ─────┤
+CSV files ──────────┼──> ETL Pipeline
+Excel files ────────┤
+JSON files ─────────┘
+```
+
+The API extractor should support:
+
+- HTTP requests using Python Requests.
+- Authentication through API tokens.
+- Pagination.
+- Request timeouts.
+- Retry mechanisms.
+- Rate limiting.
+- HTTP error handling.
+- Incremental API extraction.
+
+I would also introduce a mock hospital API using FastAPI.
+
+This gives us an environment where we control both the API and the ETL consumer.
+
+You will be able to demonstrate how one system exposes health records while another consumes and integrates them.
+
+## **Gap 3: Data schema evolution and schema validation**
+
+High priority
+
+Consider this situation.
+
+Hospital A initially sends:
+
+```
+{
+  "patient_id": "P001",
+  "full_name": "Alice Smith",
+  "gender": "Female"
+}
+```
+
+Three months later, the hospital changes its structure:
+
+```
+{
+  "patient_identifier": "P001",
+  "patient_name": "Alice Smith",
+  "sex": "Female",
+  "facility_code": "HOSP001"
+}
+```
+
+Your pipeline might suddenly fail because the expected columns no longer exist.
+
+Production integration systems must handle schema changes carefully.
+
+We should introduce:
+
+- Expected schema definitions.
+- Required and optional columns.
+- Data type validation.
+- Unexpected column detection.
+- Schema versioning.
+- Schema compatibility checks.
+- Clear failure reports when incoming structures change.
+
+I would consider using Pandera for dataframe validation.
+
+This complements our existing custom validation engine rather than replacing the business-specific rules we've implemented.
+
+## **Gap 4: HL7 FHIR interoperability**
+
+High priority for your target role
+
+This is one of the most important missing components.
+
+The job description explicitly mentions HL7 FHIR and ADX.
+
+FHIR stands for Fast Healthcare Interoperability Resources.
+
+It provides standardized structures for exchanging healthcare information between different systems.
+
+For example, instead of every hospital having its own patient representation, we introduce a standardized FHIR Patient resource.
+
+[C-CDA vs FHIR HL7 Data Standards - Tenasol](https://images.openai.com/static-rsc-4/ELR-EzUkkGy3YcOwxAnRHid5OJC_sEc9UXgCS3RE9eAwty0a-d2uElWlQ72Vx9OHH3O0GVaGx9HFwyHTWsAuU6d-uZB9GT41Zu-glDMxIpUtuRwactgXBZSsu8eKRP6TTwCxn9sLCiUQOO0DpwOWs1839DitIAuqcUSes61g9vE?purpose=inline)
+
+[FHIR Facade Architecture for Legacy Systems](https://images.openai.com/static-rsc-4/mvr0XxN3fY5ZZAAFTdoAXiQIgnoQbLoSM5BPXLcid38ycYD45VqKB51EOkicNw19iiYX_xNfe3tG9KbSsx9yT344F0ili5WIuBGheE59Ub9pM9Bq984ND1sTbSBB0PyqLH9IdBDjnG4jSOrx7q6MPGx42-lC4AZYjFhbDIoWCDA?purpose=inline)
+
+[What is FHIR? A Beginner's Guide - Medblocks Blog](https://images.openai.com/static-rsc-4/ZpJL3khDRYl1lD42HiMefGQnduSy0HXHmf4HuCFoWXpd0iMZRzfQDYFsKphe-bU-d8aJFGWmTU_TVjL-9g2PsLhkdtw5oIYhOBZwziFXk6U5viewkIbKR26OpeQYO9Bl-LA4ao4Gz9tdbemJfAqF-Pr-RgcnsNEI9w9cW1eePAM?purpose=inline)
+
+10
+
+We should introduce a dedicated interoperability module:
+
+```
+src/
+└── interoperability/
+    ├── fhir/
+    │   ├── patient.py
+    │   ├── observation.py
+    │   └── encounter.py
+    │
+    ├── mappers/
+    │   ├── patient_mapper.py
+    │   └── observation_mapper.py
+    │
+    └── validators/
+        └── fhir_validator.py
+```
+
+Our first implementation should convert standardized internal patient records into FHIR Patient resources.
+
+For example:
+
+```
+Hospital CSV
+     |
+     v
+Extraction
+     |
+     v
+Standardization
+     |
+     v
+Validation
+     |
+     v
+FHIR Mapping
+     |
+     v
+FHIR Patient Resource
+     |
+     v
+FHIR API
+```
+
+We should also explore ADX (Aggregate Data Exchange), especially when we reach reporting and aggregate health statistics.
+
+Important: we should implement the standards correctly rather than simply creating JSON objects that resemble FHIR.
+
+Useful reference: [HL7 FHIR Documentation](https://hl7.org/fhir/?utm_source=chatgpt.com).
+
+## **Gap 5: Database warehouse design**
+
+Our current PostgreSQL implementation provides a centralized destination for integrated patient records.
+
+But a data warehouse has additional design considerations.
+
+We should distinguish between:
+
+- Raw data: Original records received from source systems.
+- Staging data: Extracted and standardized records.
+- Core data: Validated and harmonized records.
+- Analytics data: Reporting-oriented datasets.
+
+I recommend introducing a layered architecture:
+
+**Source systems**
+
+Hospital APIs, CSV, Excel, JSON
+
+**Raw layer**
+
+Original source records
+
+**Staging layer**
+
+Standardization and harmonization
+
+**Core warehouse**
+
+Validated and deduplicated records
+
+**Analytics layer**
+
+Reporting, aggregated datasets and dashboards
+
+We should also introduce basic dimensional modelling.
+
+For example:
+
+- Patient dimension.
+- Facility dimension.
+- Date dimension.
+- Encounter fact table.
+
+This would demonstrate that you understand the difference between an operational database and an analytical warehouse.
+
+## **Gap 6: Pipeline observability and monitoring**
+
+We've implemented execution timing and logging.
+
+That's a good beginning.
+
+But production pipelines need more visibility.
+
+I would introduce:
+
+| Metric              | Purpose                        |
+| ------------------- | ------------------------------ |
+| Records extracted   | Measures incoming volume       |
+| Records transformed | Measures processing volume     |
+| Records accepted    | Tracks valid records           |
+| Records rejected    | Tracks data quality            |
+| Records inserted    | Tracks new database records    |
+| Records updated     | Tracks existing records        |
+| Processing duration | Measures performance           |
+| Failure count       | Tracks operational reliability |
+| Last successful run | Tracks pipeline health         |
+
+We should eventually expose these metrics through a monitoring endpoint.
+
+For example:
+
+```
+GET /api/v1/etl/health
+
+GET /api/v1/etl/runs
+
+GET /api/v1/etl/metrics
+```
+
+We can introduce Prometheus and Grafana later.
+
+[Apache Airflow monitoring made easy | Grafana Labs](https://images.openai.com/static-rsc-4/FrEqddjcc5kUnKW8YMwfjl1JIvBgZZZUnsEMr2r_bVI9THl4upsEd_C2mofgxe3fZYfo23YPQ7791jFmaoxi187YWoJJ5kgUs5sNOZ0ueirq5cBla6cxdXURByeCcIS4AGlIF-S9YrjVNn1GHNw3qU5BOSe_WAXOsRsw-c_Yirw?purpose=inline)
+
+[Платформа управления качеством данных на Open Source / Хабр](https://images.openai.com/static-rsc-4/oVjWgyWoOv0Ni1tu-UuLHa2eJI25JiUnZHhox-5QZXc4y4FHFLQlEqC_VmVrgXycsiGcZl7QUDjqhRl0O6Ezfi5YCLPaDFZ2Z7ORV_qBa-d9-kGW9g3EYqZV3KyEX0K3xLhHin9NT8_mmImCFsqMz94o34J1bVQEQNCjO3p88aI?purpose=inline)
+
+[View ETL Flow Statistics - WSO2 API Manager Documentation 4.3.0](https://images.openai.com/static-rsc-4/lF8mbfNZJ2x2C9SSZK_C1TXWO7GBlOjPyZyY60HCm3oT9WeuOFUfOmXRQKNKU7-0rX_u_nSBizKsNWzcJxsbudHqxr82tpTsaH6k7NDNxhUMwbDqzOBPIZ4lA9dDbcS_0DGAHwJ8Pgao40ppIBQoQbKRJqchR0GQo2UCDguAHXI?purpose=inline)
+
+11
+
+This will give you something tangible to demonstrate during technical interviews.
+
+## **Gap 7: Automated integration testing and CI/CD**
+
+Our existing pytest tests are a good starting point.
+
+But we should expand beyond individual unit tests.
+
+I recommend three testing levels:
+
+1. Unit tests: Test individual extractors, transformers, validators, and repositories.
+2. Integration tests: Test actual interactions with PostgreSQL and API endpoints.
+3. End-to-end tests: Execute the complete ETL workflow using realistic sample datasets.
+
+We should also introduce GitHub Actions.
+
+Every push should automatically:
+
+- Install dependencies.
+- Run automated tests.
+- Check code quality.
+- Report failures.
+
+Useful additions:
+
+- `pytest`
+- `pytest-cov`
+- `ruff`
+- GitHub Actions
+- Docker-based PostgreSQL test environment
+
+A recruiter looking at your GitHub repository should see evidence that your code is tested, not simply that the application runs on your laptop.
+
+## **Gap 8: Security and healthcare data governance**
+
+This deserves special attention because our project handles simulated patient information.
+
+We should demonstrate:
+
+- Environment-based configuration.
+- Secure database credentials.
+- API authentication.
+- Role-based access control where appropriate.
+- Audit logging.
+- Sensitive-data masking.
+- Avoiding patient information in application logs.
+- Database backup and recovery procedures.
+
+For example, instead of logging:
+
+```
+Patient Alice Smith, phone 0788123456 failed validation.
+```
+
+We should log:
+
+```
+Record P001 failed validation:
+Invalid phone number.
+```
+
+For a production healthcare environment, even patient identifiers require careful handling.
+
+We should use synthetic data throughout the portfolio project.
+
+# **3. Infrastructure and deployment improvements**
+
+There are three additional areas I don't want us to overlook.
+
+| Area    | What we should implement                                 |
+| ------- | -------------------------------------------------------- |
+| Docker  | Containerize the ETL application and PostgreSQL          |
+| Linux   | Run and troubleshoot the pipeline in a Linux environment |
+| Airflow | Schedule, monitor, retry, and backfill ETL executions    |
+
+Airflow deserves its own sprint.
+
+[Apache Airflow® Quickstart | Astronomer Documentation](https://images.openai.com/static-rsc-4/hm9R1hglsh6czTEnl3um2mmbRBC3DD-uT1WW8K8mEImvI1_okmCyTMz7BnqAOFcUELXXFsKENrImCoZ0ZG72RV3nbbLpH20skgb9IUH5hoJaeIeKDxtLmfvzt017EnHVJhzE-tCdxdf33fknhPiZsBaM28oN0DiaMiau_a4iCd0?purpose=inline)
+
+[astronomer.io](https://www.astronomer.io/docs/learn/2.x/airflow-quickstart/?utm_source=chatgpt.com)
+
+I want you to understand:
+
+- DAGs and tasks.
+- Task dependencies.
+- Scheduling.
+- Retries.
+- Backfilling.
+- Failure handling.
+- Connections and secrets.
+- Monitoring task execution.
+
+This directly supports the infrastructure and operational reliability responsibilities in the job description.
+
+# **4. One issue in our existing implementation worth revisiting**
+
+Before introducing additional functionality, I want us to revisit a few architectural details.
+
+These are potential weaknesses identified from the code you previously shared, not claims that your current repository still has these problems.
+
+| Area                      | What I want us to verify                                                                       |
+| ------------------------- | ---------------------------------------------------------------------------------------------- |
+| Failed execution tracking | Does the failed ETL run get committed after transaction rollback?                              |
+| Transaction boundaries    | Do patient loading, rejected records and execution history behave consistently?                |
+| Rejected records          | Are individual rejection reasons and original source values preserved?                         |
+| Idempotency               | Do repeated executions produce correct inserted, updated and rejected counts?                  |
+| Duplicate detection       | Does duplicate detection distinguish duplicates within a batch from existing database records? |
+| Validation                | Do tests cover multiple errors on the same record and missing columns?                         |
+| Performance               | Does the pipeline handle larger datasets without excessive memory consumption?                 |
+| Configuration             | Are missing, malformed and unsupported source configurations handled clearly?                  |
+
+One particularly important issue is your previous exception-handling implementation.
+
+You had:
+
+```
+except Exception as error:    context.session.rollback()    self._save_pipeline_run(        context=context,        source=source,        source_system=source_system,        status="FAILED",        error_message=str(error),    )    raise
+```
+
+I want us to verify that the failed execution record gets committed separately after rollback. Otherwise, you risk losing the very execution history intended to document the failure.
+
+This is an excellent example of a small implementation detail with significant production implications.
+
+# **5. My recommended development roadmap**
+
+I wouldn't implement everything simultaneously. We should build on the architecture we've already developed.
+
+Here is the roadmap I recommend.
+
+## **Healthcare Data Integration Platform**
+
+Recommended remaining development roadmap
+
+1. **Sprint 29: Configuration-driven orchestration**
+
+   Complete YAML configuration, configuration validation and dynamic pipeline execution.
+
+2. **Sprint 30: Multiple source systems**
+
+   Integrate Hospital A, Hospital B and Hospital C using different schemas and formats.
+
+3. **Sprint 31: REST API integration**
+
+   Build reusable API extraction, pagination, authentication and retries using Requests and FastAPI.
+
+4. **Sprint 32: Incremental ETL**
+
+   Implement watermarks, change detection and recovery after failed executions.
+
+5. **Sprint 33: Schema management**
+
+   Introduce schema validation, schema evolution and compatibility checks.
+
+6. **Sprint 34: Healthcare interoperability**
+
+   Implement HL7 FHIR Patient resources, mapping and validation. Introduce ADX concepts.
+
+7. **Sprint 35: Warehouse architecture**
+
+   Introduce raw, staging, core and analytics layers, plus dimensional modelling.
+
+8. **Sprint 36: Airflow orchestration**
+
+   Implement DAGs, scheduling, retries, backfills and execution monitoring.
+
+9. **Sprint 37: Observability**
+
+   Introduce pipeline metrics, monitoring endpoints, Prometheus and Grafana.
+
+10. **Sprint 38: Docker and Linux deployment**
+
+    Containerize the application, configure environments and introduce operational procedures.
+
+11. **Sprint 39: Security and governance**
+
+    Improve authentication, secret management, auditability and data protection.
+
+12. **Sprint 40: Automated testing and CI/CD**
+
+    Integration tests, end-to-end tests, coverage and GitHub Actions.
+
+13. **Sprint 41: Performance optimization**
+
+    Batch processing, database indexing, query optimization and larger dataset benchmarks.
+
+14. **Sprint 42: Final engineering review**
+
+    Documentation, architecture diagrams, deployment instructions, demonstration and portfolio presentation.
+
+# **6. What would make this project stand out to recruiters?**
+
+I want you to finish with tangible evidence of your engineering capabilities.
+
+Here are five deliverables I would prioritize.
+
+[A Complete CI/CD Solution for Software Development | GitHub · GitHub](https://images.openai.com/static-rsc-4/KGIojn3D0fGGZRC-_aMa7BDpY9K084iS9pN8T1amvg5RewkNsqvh5y4v4oJmzZMhce4k2ro6VB_D7RSdNB5OLDrn-_hxA-0qsj044XmdV6Pno-PJ8xv9go8ybZ5eMYG3LysFlaFkb9jBAsqhIEjTPbFnBjtJ3M3mVeMjUEek0vc?purpose=inline)
+
+**1. Professional GitHub repository**
+
+- Comprehensive README.
+- Architecture diagrams.
+- Meaningful commit history.
+- Automated tests and CI badges.
+
+[Group API requests with Postman Collections | Postman Docs](https://images.openai.com/static-rsc-4/nmO3H89EnbC_Lyd2bKl35EDkg_LU94FdWaScLg9LOSR6FMJ4DoahcDN9KfPtItrSztHtx1_FDA-fXr8qntLEGRe4yG6mCmaKNKAgi-wPWsrKHDrIue0DMdp1K9Aq9wsj8sA46-lf3c3B7bvgVCcHa-H5d_IhfewTyu5wu9DLgMo?purpose=inline)
+
+**2. Working API demonstration**
+
+Show a mock hospital API exchanging data with your integration platform.
+
+[Understand Apache Airflow Like Never Before | by Darshil Parmar | DataVidhya | Medium](https://images.openai.com/static-rsc-4/qWGV_h3OtnzVIQ9Y7ZjMcitv7PAlsVqXe2AxHjvKhaXcKAmaP7NjjUupTK4TZj0V8jSecUpcwc7Fa8wQpUjrpqHC5555zyKLwfpsZVArXmZfTcw9dUM2hl8PzY3z7tu-P1iQUQNcGsEaQc02gJZ94QKTBHmd9WcCIUqP_ccu0mE?purpose=inline)
+
+**3. Orchestration demonstration**
+
+Show scheduled workflows, successful runs, failed tasks and retries.
+
+[Observing HighByte Intelligence Hub with OpenTelemetry](https://images.openai.com/static-rsc-4/i0q30AFjxOb3F1r6iukHKP2JJ_EIRlKIoWDM9SDafLVdJjpPplYi9o0cOg2AP-PAcUYI0IdccvcOSm6bGyTCKpYcE3FrCBAoubxid1dY3ACmRmWSC9cWWl_Pyi4tcFhuaik6ymBjM5urWnhSqh0Mmf35ALGPDxCqiOqnrIp0abg?purpose=inline)
+
+**4. Monitoring dashboard**
+
+Display extraction volumes, rejected records, execution duration and pipeline health.
+
+[HealFHIR](https://images.openai.com/static-rsc-4/OEtaaimgUwJjHZQ5w8mBxQO4rV0VhfXBfPPEHRh-aC6tC5ryuFlfzqnD12rYaQK4_ltMnInlBD1-iQ-6Eg2nIdOzVh-0ucLZ5ZT85FFzkaJHnsTC1zfp_xzVNqlU_0cDK7nF3JEWAvG7OgE5h4hYIlEX_xZBIK-etUo__gAbfWI?purpose=inline)
+
+**5. Healthcare interoperability demonstration**
+
+Demonstrate how records from different hospital systems map into standardized FHIR resources.
+
+# **7. My final recommendation**
+
+I want to emphasize something.
+
+Don't turn this into a project where we keep adding technologies simply to make the README look impressive.
+
+Every technology we introduce should solve a real engineering problem.
+
+For example:
+
+- Airflow should solve workflow orchestration.
+- FHIR should solve healthcare interoperability.
+- PostgreSQL should provide reliable structured storage.
+- FastAPI should expose integration interfaces.
+- Docker should provide reproducible deployment.
+- Prometheus should provide operational visibility.
+
+You should be able to explain the design decisions, demonstrate the implementation and discuss the trade-offs during an interview.
+
+That is what will distinguish your project.
+
+# **8. Before restarting development**
+
+Since we've been away from the project for a while, I suggest we first establish the exact state of your repository.
+
+I don't want to give you new instructions based on outdated code or accidentally ask you to recreate something we've already implemented.
+
+Please run these commands from your project root:
+
+**1. Display your project structure**
+
+```
+tree /F /A
+```
+
+**2. Check your Git status**
+
+```
+git status
+```
+
+**3. Check your recent commit history**
+
+```
+git log -10 --oneline
+```
+
+**4. Run your existing tests**
+
+```
+pytest -v
+```
+
+**5. Check your installed dependencies**
+
+```
+pip list
+```
+
+Share the outputs with me. You don't need to share your `.env` file or any credentials.
+
+With these details, we'll conduct a proper codebase audit.
+
+My proposed immediate priorities are:
+
+1. Verify and fix any existing architectural weaknesses.
+2. Complete Sprint 29, configuration-driven orchestration.
+3. Continue with API integration and incremental extraction.
+4. Introduce healthcare interoperability and FHIR.
+5. Build the orchestration, monitoring and deployment components.
+
+I also want to preserve our original learning approach: every sprint will include the architectural reasoning, exact file paths, complete code changes, testing instructions, interview questions and a meaningful Git commit.
+
+**The goal is to finish with a project you can confidently walk a senior data engineer through, from source extraction to warehouse loading, interoperability, orchestration and production monitoring.**
+
+</details>
+
+<br/><hr/><br/>
