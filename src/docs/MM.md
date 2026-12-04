@@ -19227,6 +19227,54 @@ Then share the output and confirm whether Alembic generated the expected files.
 
 Next, we will configure `env.py` to import your existing `Base.metadata` and database settings.
 
+<details>
+<summary>Next...</summary>
+Alembic initialized successfully. Your project now has the migration directory and configuration file.
+
+Initialization successful
+
+## **Step 5. Configure Alembic**
+
+We need Alembic to use your existing SQLAlchemy models and PostgreSQL connection.
+
+First, open:
+
+`alembic/env.py`
+
+Replace the entire file with the following:
+
+```
+from logging.config import fileConfigfrom alembic import contextfrom sqlalchemy import engine_from_config, poolfrom src.config.settings import settingsfrom src.database.models import Baseconfig = context.configif config.config_file_name is not None:    fileConfig(config.config_file_name)target_metadata = Base.metadatadef get_database_url() -> str:    """Build the database URL from application settings."""    return (        f"postgresql://{settings.database_user}:"        f"{settings.database_password}@"        f"{settings.database_host}:"        f"{settings.database_port}/"        f"{settings.database_name}"    )def run_migrations_offline() -> None:    """Run migrations without creating a database connection."""    context.configure(        url=get_database_url(),        target_metadata=target_metadata,        literal_binds=True,        dialect_opts={"paramstyle": "named"},        compare_type=True,    )    with context.begin_transaction():        context.run_migrations()def run_migrations_online() -> None:    """Run migrations using a live database connection."""    configuration = config.get_section(config.config_ini_section) or {}    configuration["sqlalchemy.url"] = get_database_url()    connectable = engine_from_config(        configuration,        prefix="sqlalchemy.",        poolclass=pool.NullPool,    )    with connectable.connect() as connection:        context.configure(            connection=connection,            target_metadata=target_metadata,            compare_type=True,        )        with context.begin_transaction():
+```
+
+### **Understanding the important changes**
+
+1. `Base.metadata` exposes your SQLAlchemy table definitions to Alembic.
+2. `get_database_url()` reuses your existing application settings.
+3. `compare_type=True` tells Alembic to detect database column type differences.
+4. `engine_from_config()` creates a connection for migration execution.
+5. `NullPool` avoids retaining unnecessary database connections.
+
+We also avoid placing your database password directly in `alembic.ini`.
+
+## **Step 6. Verify the configuration**
+
+Save `env.py`, then run:
+
+```
+python -m alembic current
+```
+
+This checks whether Alembic connects to your configured PostgreSQL database and reads its migration version.
+
+Your database currently has no Alembic migration history, so an empty result is expected.
+
+Do not generate or run migrations yet.
+
+Share the command output. We will inspect the connection before proceeding.
+
+</details>
+
 </details>
 
 </details>
