@@ -1,24 +1,29 @@
-from pathlib import Path
-
 from src.extract.csv_extractor import CSVExtractor
 from src.extract.excel_extractor import ExcelExtractor
 from src.extract.json_extractor import JSONExtractor
 
 
 class ExtractorFactory:
-    """Creates extractors based on file type."""
+    """Creates extractors based on configured source type."""
 
-    @staticmethod
-    def create(source: Path):
-        suffix = source.suffix.lower()
+    EXTRACTORS = {
+        "csv": CSVExtractor,
+        "xlsx": ExcelExtractor,
+        "json": JSONExtractor,
+    }
 
-        if suffix == ".csv":
-            return CSVExtractor()
+    @classmethod
+    def create(cls, source_type: str):
+        """Return the extractor associated with a source type."""
 
-        if suffix in {".xlsx", ".xls"}:
-            return ExcelExtractor()
+        if not isinstance(source_type, str):
+            raise ValueError("Source type must be a string.")
 
-        if suffix == ".json":
-            return JSONExtractor()
+        source_type = source_type.lower().strip()
 
-        raise ValueError(f"Unsupported file type: {suffix}")
+        extractor_class = cls.EXTRACTORS.get(source_type)
+
+        if extractor_class is None:
+            raise ValueError(f"Unsupported source type: {source_type}")
+
+        return extractor_class()

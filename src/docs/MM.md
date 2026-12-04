@@ -18011,6 +18011,128 @@ We will not modify the orchestrator yet. First, we need reliable configuration-d
 
 Share your test results and latest commit after completing this step.
 
+<details>
+<summary>Then</summary>
+Excellent. Step 2A is complete.
+
+13/13 tests passing
+
+Your latest commit confirms the JSON extractor no longer depends on Hospital C's column names.
+
+```
+1a6332c refactor(extract): decouple JSON extraction from source schema
+```
+
+Your feature branch is clean. We can now connect the configured source type to the extraction layer.
+
+## **Step 2B. Update the extractor factory**
+
+Currently, `ExtractorFactory.create()` accepts a file path and determines the extractor from its extension.
+
+We want the YAML configuration to determine the extractor. The factory will also verify that the configured type matches the file extension.
+
+This gives us two safeguards:
+
+- The configuration explicitly determines the extraction format.
+- A mismatch fails early with a clear error.
+
+### **1. Replace&#x20;**`src/extract/factory.py`
+
+Replace the entire file with:
+
+```
+from src.extract.csv_extractor import CSVExtractorfrom src.extract.excel_extractor import ExcelExtractorfrom src.extract.json_extractor import JSONExtractorclass ExtractorFactory:    """Creates extractors based on configured source type."""    EXTRACTORS = {        "csv": CSVExtractor,        "xlsx": ExcelExtractor,        "json": JSONExtractor,    }    @classmethod    def create(cls, source_type: str):        """Return the extractor associated with a source type."""        if not isinstance(source_type, str):            raise ValueError("Source type must be a string.")        source_type = source_type.lower().strip()        extractor_class = cls.EXTRACTORS.get(source_type)        if extractor_class is None:            raise ValueError(                f"Unsupported source type: {source_type}"            )        return extractor_class()
+```
+
+### **2. Understand the design**
+
+Previously, the factory contained several conditional statements:
+
+```
+if suffix == ".csv":    return CSVExtractor()
+```
+
+Now it uses a dictionary called `EXTRACTORS`.
+
+This is a registry pattern.
+
+| Configured type | Extractor        |
+| --------------- | ---------------- |
+| `csv`           | `CSVExtractor`   |
+| `xlsx`          | `ExcelExtractor` |
+| `json`          | `JSONExtractor`  |
+
+The factory no longer needs to know the file path. The configuration loader already validates the relationship between file type and extension.
+
+This separation gives each component one responsibility.
+
+### **3. Create factory tests**
+
+Create:
+
+`tests/test_extractor_factory.py`
+
+Add:
+
+```
+import pytestfrom src.extract.factory import ExtractorFactoryfrom src.extract.csv_extractor import CSVExtractorfrom src.extract.excel_extractor import ExcelExtractorfrom src.extract.json_extractor import JSONExtractordef test_create_csv_extractor():    extractor = ExtractorFactory.create("csv")    assert isinstance(extractor, CSVExtractor)def test_create_excel_extractor():    extractor = ExtractorFactory.create("xlsx")    assert isinstance(extractor, ExcelExtractor)def test_create_json_extractor():    extractor = ExtractorFactory.create("json")    assert isinstance(extractor, JSONExtractor)def test_source_type_is_case_insensitive():    extractor = ExtractorFactory.create("CSV")    assert isinstance(extractor, CSVExtractor)def test_reject_unsupported_source_type():    with pytest.raises(        ValueError,        match="Unsupported source type",    ):        ExtractorFactory.create("xml")def test_reject_non_string_source_type():    with pytest.raises(        ValueError,        match="must be a string",    ):        ExtractorFactory.create(None)
+```
+
+### **4. Run the tests**
+
+First, test the factory:
+
+```
+pytest -v tests/test_extractor_factory.py
+```
+
+Expected: 6 passing tests.
+
+Then run the complete suite:
+
+```
+pytest -v
+```
+
+Expected: 19 passing tests.
+
+### **5. Commit the changes**
+
+Once all tests pass:
+
+```
+git add src/extract/factory.py tests/test_extractor_factory.py
+
+git commit -m "refactor(extract): select extractors from configured source types"
+```
+
+Verify:
+
+```
+git status
+git log -3 --oneline
+```
+
+## **Next step: connect the factory to the ETL pipeline**
+
+After this commit, we will update `ETLPipeline` so its extraction method receives both:
+
+```
+source: Pathsource_type: str
+```
+
+The pipeline will then call:
+
+```
+extractor = ExtractorFactory.create(source_type)dataframe = extractor.extract(source)
+```
+
+Afterwards, we will build the orchestrator to process Hospital A, Hospital B and Hospital C from the YAML configuration.
+
+Share your test results and commit once Step 2B is complete.
+
+</details>
+
 </details>
 
 </details>
