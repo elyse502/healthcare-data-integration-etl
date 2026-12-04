@@ -18619,6 +18619,58 @@ The goal is to read all three hospitals from `config/sources.yaml`, execute each
 
 That will complete the central orchestration functionality of Sprint 29.
 
+<details>
+<summary>Then</summary>
+
+Excellent. The failed-run transaction fix is complete.
+
+Your results confirm:
+
+- All 22 tests pass.
+- Failed ETL records use an independent database session.
+- The audit transaction commits after a pipeline failure.
+- Audit persistence errors do not replace the original ETL exception.
+- Your working tree is clean.
+- Your branch is synchronized with the remote.
+  Latest commit:
+
+5f27423 fix(pipeline): persist failed ETL runs independently
+One warning to address
+Pytest reports two deprecation warnings:
+datetime.datetime.utcnow() is deprecated.
+Use timezone-aware objects:
+datetime.datetime.now(datetime.UTC)
+
+The warning comes from:
+
+src/monitoring/run_tracker.py, line 9.
+
+Let's fix this before introducing orchestration.
+Step 1. Inspect src/monitoring/run_tracker.py
+Run:
+Get-Content src/monitoring/run_tracker.py
+
+Also inspect the timer implementation:
+Get-Content src/monitoring/timer.py
+
+Share both outputs.
+
+We will check how your tracker records start and completion timestamps, then update the implementation to use timezone-aware UTC timestamps.
+Sprint 29 progress
+Task Status
+Source configuration validation Complete
+JSON extractor decoupling Complete
+Configured extractor selection Complete
+Pipeline integration Complete
+Failed-run transaction handling Complete
+UTC timestamp cleanup In progress
+Multi-source orchestration Pending
+Orchestration tests Pending
+
+After the timestamp cleanup, we will implement the orchestrator that processes Hospital A, Hospital B, and Hospital C from config/sources.yaml, with independent execution results for each source.
+
+</details>
+
 </details>
 
 </details>

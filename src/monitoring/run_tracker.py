@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import UTC, datetime
+
 from src.database.models import ETLRun
 
 
@@ -6,7 +7,7 @@ class ETLRunTracker:
     """Builds ETL execution records."""
 
     def __init__(self):
-        self.started_at = datetime.utcnow()
+        self.started_at = datetime.now(UTC)
 
     def build(
         self,
@@ -26,6 +27,6 @@ class ETLRunTracker:
             loaded_records=loaded,
             duration_seconds=duration,
             started_at=self.started_at,
-            completed_at=datetime.utcnow(),
+            completed_at=datetime.now(UTC),
             error_message=error_message,
         )
