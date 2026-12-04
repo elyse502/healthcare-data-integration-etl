@@ -18941,4 +18941,76 @@ The core multi-source orchestration implementation is complete. The next milesto
 
 </details>
 
+---
+
+<details>
+<summary>Rejected Records Duplicate Fix</summary>
+Thanks. We now have enough evidence to understand why the rejected-record count increased.
+
+## **1. What your current implementation does**
+
+Your `RejectedRecord` table has three business fields:
+
+- `source_system`
+- `reason`
+- `payload`
+
+The `id` column identifies each database row. There is no unique constraint on the other fields.
+
+Your repository uses:
+
+```
+def save_many(self, records: list[RejectedRecord]):    self.session.add_all(records)
+```
+
+This inserts every rejected record on every execution.
+
+That explains the increase from 47 to 51.
+
+## **2. An important design decision**
+
+I recommend we do not globally deduplicate rejected records.
+
+Consider a patient rejected during Monday's ETL run and rejected again during Tuesday's run. Both events matter for auditing. Removing the second event would hide evidence of a repeated data-quality problem.
+
+A better design is:
+
+- Preserve each rejection event.
+- Associate each rejection with its ETL run.
+- Prevent accidental duplicate entries within the same run, where appropriate.
+- Keep the original patient payload and rejection reason.
+
+Your current design lacks the ETL run relationship. We should address this before adding deduplication.
+
+## **3. Next step: inspect the persistence flow**
+
+Before modifying the database model, I want to see how your pipeline creates rejected records and saves ETL runs.
+
+Run these commands in PowerShell:
+
+```
+Get-Content src/load/run_repository.py
+```
+
+```
+Get-Content src/pipeline/etl_pipeline.py
+```
+
+```
+Get-Content src/pipeline/context.py
+```
+
+Also locate the rejected-record tests:
+
+```
+Get-ChildItem tests -Recurse -File |
+    Select-String -Pattern "RejectedRecord|rejected_records|save_many"
+```
+
+Share the outputs.
+
+We are still working on Sprint 29, specifically data integrity and auditability. Our next implementation will connect rejected records to individual ETL executions without destroying your existing rejection history. We will handle the database schema change carefully so existing records remain intact.
+
+</details>
+
 <br/><hr/><br/>
