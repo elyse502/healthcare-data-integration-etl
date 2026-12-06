@@ -20844,6 +20844,169 @@ This should create the initial schema and apply the rejected-record relationship
 
 Keep the temporary environment variable set until we finish verifying the test database.
 
+---
+
+<details>
+<summary>Next...</summary>
+Excellent. Both migrations executed successfully against a genuinely empty PostgreSQL database.
+
+Fresh database migration passed
+
+Your output confirms:
+
+1. Alembic created the initial schema using revision `8eca51f2ffad`.
+2. Alembic applied revision `cb83a997ea91`.
+3. No migration errors occurred.
+
+This is stronger evidence than offline SQL generation. We have now verified actual migration execution against PostgreSQL.
+
+## **Step 3.4: Inspect the new database schema**
+
+Keep this environment variable:
+
+```
+$env:DATABASE_NAME = "healthcare_dw_migration_test"
+```
+
+Run the following commands.
+
+**1. Check the Alembic revision**
+
+```
+python -m alembic current
+```
+
+Expected:
+
+```
+cb83a997ea91 (head)
+```
+
+**2. List the tables**
+
+```
+psql -U postgres -d healthcare_dw_migration_test -c "\dt"
+```
+
+Expected tables:
+
+- `alembic_version`
+- `patients`
+- `etl_runs`
+- `rejected_records`
+
+**3. Inspect the rejected records table**
+
+```
+psql -U postgres -d healthcare_dw_migration_test -c "\d rejected_records"
+```
+
+Verify these details:
+
+- `etl_run_id` exists and allows NULL.
+- `ix_rejected_records_etl_run_id` exists.
+- `fk_rejected_records_etl_run_id_etl_runs` exists.
+- The foreign key references `etl_runs(id)`.
+- The deletion rule is `ON DELETE SET NULL`.
+
+**4. Inspect the migration version**
+
+```
+psql -U postgres -d healthcare_dw_migration_test -c "SELECT * FROM alembic_version;"
+```
+
+Share all four outputs.
+
+After confirming the schema, we will test whether the application itself processes data successfully against this fresh database. We will then restore your original database environment setting.
+
+---
+
+Fresh database migrations verified
+
+Your fresh database test passed. The inspection confirms:
+
+- Alembic reports `cb83a997ea91 (head)`.
+- PostgreSQL created all four expected tables.
+- `rejected_records.etl_run_id` is nullable.
+- The foreign key references `etl_runs(id)` with `ON DELETE SET NULL`.
+- The migration version table records `cb83a997ea91`.
+
+The first `psql` attempt failed authentication, but your retry succeeded. No migration issue remains.
+
+Next, let's verify the application runs against this fresh database. This confirms the migrated schema supports the ETL pipeline, not only table creation.
+
+Your PowerShell session should still have `DATABASE_NAME` set to `healthcare_dw_migration_test`. Confirm before running the pipeline:
+
+```
+$env:DATABASE_NAME
+```
+
+Expected output:
+
+```
+healthcare_dw_migration_test
+```
+
+If correct, run:
+
+```
+python main.py
+```
+
+Share the complete output. We will check whether all three sources run successfully and whether the pipeline writes records into the fresh database. Do not remove the environment variable yet.
+
+<hr/>
+
+<details>
+<summary>Next</summary>
+ETL pipeline verified on fresh database
+
+All three sources completed successfully against `healthcare_dw_migration_test`.
+
+| Source     | Format | Extracted | Loaded |
+| ---------- | ------ | --------- | ------ |
+| hospital_a | CSV    | 4         | 1      |
+| hospital_b | Excel  | 2         | 1      |
+| hospital_c | JSON   | 1         | 1      |
+| **Total**  |        | **7**     | **3**  |
+
+The run confirms:
+
+- Alembic-created tables support the application.
+- CSV, Excel, and JSON extraction work.
+- Validation and rejection handling execute.
+- PostgreSQL accepts valid records.
+- The orchestrator reports 3 successes and 0 failures.
+
+The rejected rows are expected from your test data. Hospital A had duplicate patient IDs and an invalid phone number. Hospital B had an invalid phone number.
+
+Next, let's verify the actual database records and audit history.
+
+Run these commands:
+
+```
+psql -U postgres -d healthcare_dw_migration_test -c "SELECT COUNT(*) AS total_patients FROM patients;"
+
+psql -U postgres -d healthcare_dw_migration_test -c "SELECT COUNT(*) AS total_etl_runs FROM etl_runs;"
+
+psql -U postgres -d healthcare_dw_migration_test -c "SELECT COUNT(*) AS total_rejected_records FROM rejected_records;"
+
+psql -U postgres -d healthcare_dw_migration_test -c "SELECT COUNT(*) AS linked_rejected_records FROM rejected_records WHERE etl_run_id IS NOT NULL;"
+```
+
+Expected results from this run:
+
+- 3 patient records.
+- 3 ETL run records.
+- 3 rejected records.
+- 3 rejected records linked to their ETL runs.
+
+Share the outputs. Then we'll restore the original database setting and verify its existing records remain intact.
+
+</details>
+
+</details>
+
 </details>
 
 </details>
