@@ -21068,6 +21068,56 @@ Share the outputs.
 
 We will verify the original database still contains its records and its migration version remains at the latest revision.
 
+---
+
+<details>
+<summary>Next...</summary>
+Original database integrity verified
+
+Your original database remains intact after the fresh-database test.
+
+| Check            | Original database     |
+| ---------------- | --------------------- |
+| Database         | `healthcare_dw`       |
+| Alembic revision | `cb83a997ea91 (head)` |
+| Patients         | 4                     |
+| ETL runs         | 40                    |
+| Rejected records | 55                    |
+
+These counts match the previously recorded state. The test database received its own three ETL runs and four rejected records. Your original database did not receive those test records.
+
+This confirms fresh installation and existing-database compatibility, two key Sprint 30 acceptance criteria.
+
+## **Next: Final regression checks**
+
+Before closing Sprint 30, let's rerun the full test suite and inspect the Git working tree.
+
+Run:
+
+```
+python -m pytest -v
+```
+
+Then:
+
+```
+git diff --check
+git status -sb
+```
+
+Share all three outputs.
+
+We need to confirm:
+
+- All tests still pass after the database changes.
+- No whitespace errors exist.
+- The working tree contains only the expected changes.
+- Whether commit `95f5d06` has been pushed to the remote branch.
+
+Afterward, we will review the README migration instructions and complete the Sprint 30 documentation before deciding whether another commit is needed.
+
+</details>
+
 </details>
 
 </details>
