@@ -21003,6 +21003,71 @@ Expected results from this run:
 
 Share the outputs. Then we'll restore the original database setting and verify its existing records remain intact.
 
+---
+
+Fresh database ETL test passed
+
+Your application successfully processed all three sources against `healthcare_dw_migration_test`.
+
+The database results match the pipeline logs:
+
+| Verification                  | Result |
+| ----------------------------- | ------ |
+| Successful sources            | 3      |
+| Failed sources                | 0      |
+| Patients loaded               | 3      |
+| ETL runs recorded             | 3      |
+| Rejected records              | 4      |
+| Rejections linked to ETL runs | 4      |
+
+This confirms several things:
+
+1. Alembic builds the schema in a fresh PostgreSQL database.
+2. The application runs against the migrated schema.
+3. Patient records load successfully.
+4. ETL audit records persist.
+5. Rejected records retain their relationship with the originating ETL runs.
+
+The fresh database migration and application integration tests have passed.
+
+## **Next: Verify the original database remains intact**
+
+We need to switch back to your original database and verify its existing records.
+
+First, remove the temporary environment variable:
+
+```
+Remove-Item Env:DATABASE_NAME
+```
+
+Then confirm the connection URL:
+
+```
+python -c "from src.database.connection import DATABASE_URL; print(DATABASE_URL.render_as_string(hide_password=True))"
+```
+
+Expected database name:
+
+```
+healthcare_dw
+```
+
+Next, run these checks:
+
+```
+python -m alembic current
+
+psql -U postgres -d healthcare_dw -c "SELECT COUNT(*) AS total_patients FROM patients;"
+
+psql -U postgres -d healthcare_dw -c "SELECT COUNT(*) AS total_etl_runs FROM etl_runs;"
+
+psql -U postgres -d healthcare_dw -c "SELECT COUNT(*) AS total_rejected_records FROM rejected_records;"
+```
+
+Share the outputs.
+
+We will verify the original database still contains its records and its migration version remains at the latest revision.
+
 </details>
 
 </details>
