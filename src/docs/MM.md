@@ -20717,6 +20717,135 @@ Our test will verify:
 
 We will use a separate test database and never run destructive migration commands against your existing database.
 
+---
+
+<details>
+<summary>Next</summary>
+Step 2 committed
+
+Your second Sprint 30 implementation step is complete.
+
+- Commit: `95f5d06`
+- Message: `refactor(database): build connection URL with SQLAlchemy URL.create`
+- Branch: `feat/database-lifecycle-management`
+- Working tree: Clean.
+- Remote status: One commit ahead of origin.
+
+### **1. Push your commit**
+
+Run:
+
+```
+git push origin feat/database-lifecycle-management
+```
+
+### **2. Step 3: Test migrations against a fresh database**
+
+Now we will verify the complete Alembic migration chain against a separate PostgreSQL database.
+
+**Database isolation**
+
+Existing database
+
+Preserve
+
+`healthcare_dw`
+
+Migration test database
+
+New database
+
+`healthcare_dw_migration_test`
+
+We will not modify or delete records in `healthcare_dw`.
+
+### **Step 3.1: Check PostgreSQL access**
+
+First, run:
+
+```
+psql -U postgres -d postgres -c "SELECT current_database(), current_user;"
+```
+
+If PostgreSQL requests a password, enter your PostgreSQL password.
+
+Then check whether the proposed test database already exists:
+
+```
+psql -U postgres -d postgres -c "SELECT datname FROM pg_database WHERE datname = 'healthcare_dw_migration_test';"
+```
+
+Share both outputs.
+
+Once we confirm PostgreSQL access and database availability, I will guide you through creating the isolated test database and running the migrations.
+
+We will verify the tables, foreign key, index, and Alembic revision before declaring this step complete.
+
+---
+
+Great. PostgreSQL command-line access is working.
+
+Your results confirm:
+
+- PostgreSQL accepts connections using the `postgres` account.
+- The maintenance database `postgres` is accessible.
+- `healthcare_dw_migration_test` does not exist yet.
+- Your existing `healthcare_dw` database remains separate.
+
+We are ready to create an isolated migration test database.
+
+## **Step 3.2: Create the test database**
+
+Run this PowerShell command:
+
+```
+psql -U postgres -d postgres -c "CREATE DATABASE healthcare_dw_migration_test;"
+```
+
+Expected result:
+
+```
+CREATE DATABASE
+```
+
+This creates an empty database. It does not affect `healthcare_dw`.
+
+## **Step 3.3: Point Alembic to the test database**
+
+Your Alembic configuration reads database settings from environment variables. We will temporarily override only `DATABASE_NAME`.
+
+In the same PowerShell session, run:
+
+```
+$env:DATABASE_NAME = "healthcare_dw_migration_test"
+```
+
+Confirm the selected database:
+
+```
+python -c "from src.database.connection import DATABASE_URL; print(DATABASE_URL.render_as_string(hide_password=True))"
+```
+
+Expected URL:
+
+```
+postgresql://postgres:***@localhost:5432/healthcare_dw_migration_test
+```
+
+Now execute the complete migration chain:
+
+```
+python -m alembic upgrade head
+```
+
+This should create the initial schema and apply the rejected-record relationship migration.
+
+**Stop after this command and share the output.** We will inspect the actual PostgreSQL schema before proceeding.
+
+Keep the temporary environment variable set until we finish verifying the test database.
+
+</details>
+
 </details>
 
 </details>
