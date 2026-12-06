@@ -20244,4 +20244,72 @@ We will commit only after the final review.
 
 </details>
 
+</details>
+
+<br/><hr/><br/>
+
+<details>
+<summary><b>Sprint-30</b></summary>
+
+Great. Sprint 29 is complete and committed as `eaa8599`. We can move into Sprint 30.
+
+I recommend making the next sprint about **database lifecycle management and deployment readiness**.
+
+Your project now has an Alembic migration chain, but the application startup still calls `create_database()` from `main.py`. We should review this before treating Alembic as the single authority for database schema changes.
+
+## Sprint 30: Database lifecycle and deployment readiness
+
+**Sprint objective**
+
+Make database schema management predictable across development, testing, and fresh deployments.
+
+### Planned tasks
+
+| Step | Task                                                 | Expected result                                  |
+| ---- | ---------------------------------------------------- | ------------------------------------------------ |
+| 1    | Review database initialization                       | Understand current startup behaviour             |
+| 2    | Remove automatic schema creation from normal startup | Alembic manages schema changes                   |
+| 3    | Verify migration configuration                       | Consistent database settings                     |
+| 4    | Test migrations against a separate empty database    | Fresh database builds successfully               |
+| 5    | Verify existing database compatibility               | Existing patient and audit records remain intact |
+| 6    | Update documentation                                 | Clear setup and migration instructions           |
+| 7    | Run tests and commit                                 | Verified, documented milestone                   |
+
+### Acceptance criteria
+
+By the end of Sprint 30:
+
+- Application startup does not silently create database tables.
+- Alembic manages schema creation and changes.
+- A fresh PostgreSQL database builds successfully through migrations.
+- Existing database records remain intact.
+- All automated tests pass.
+- README instructions explain database setup and migration commands.
+
+## Step 1: Inspect the current database initialization
+
+Before changing code, let's establish exactly how your application initializes PostgreSQL.
+
+Run these commands from your project root:
+
+```
+Get-Content main.py
+```
+
+```
+Get-Content src/database/init_db.py
+```
+
+```
+Get-Content src/database/connection.py
+```
+
+Share the complete outputs.
+
+I will review the startup flow, database connection management, and schema initialization. Then we will implement Step 1 together without disrupting your existing database.
+
+We will continue using the same workflow: one step at a time, explain the engineering decisions, write tests, verify the result, and finish each completed feature with a detailed conventional commit.
+
+</details>
+
 <br/><hr/><br/>
