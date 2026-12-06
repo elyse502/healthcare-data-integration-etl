@@ -20523,6 +20523,61 @@ Commit description:
 
 The application changes and all tests are successful. We only need to review the documentation diff before staging and committing.
 
+<details>
+<summary>Next...</summary>
+Sprint 30, Step 1 completed
+
+Your commit is successful.
+
+- Commit: `95efe1d`
+- Message: `refactor(database): delegate schema management to Alembic`
+- Branch: `feat/database-lifecycle-management`
+- Remote: Synchronized with origin.
+- Working tree: Clean.
+
+Your database schema now has a single management authority: Alembic.
+
+## **Step 2: Improve database connection configuration**
+
+Your current `src/database/connection.py` builds the database URL through string interpolation:
+
+```
+DATABASE_URL = (    f"postgresql://{settings.database_user}:"    f"{settings.database_password}@"    f"{settings.database_host}:"    f"{settings.database_port}/"    f"{settings.database_name}")
+```
+
+This approach has a weakness. Special characters in database usernames or passwords, such as `@`, `/`, `#`, and `:`, require URL encoding.
+
+SQLAlchemy provides `URL.create()` to handle this safely.
+
+### **First, inspect your configuration**
+
+Please run:
+
+```
+Get-Content src/database/connection.py
+```
+
+And:
+
+```
+Get-Content src/config/settings.py
+```
+
+I want to inspect the settings types and current engine configuration before changing anything.
+
+Our target implementation will use:
+
+- `URL.create()` for safe connection URL construction.
+- The existing application settings.
+- The existing SQLAlchemy engine and session factory.
+- Consistent connection configuration between Alembic and the application.
+
+We will preserve your current PostgreSQL credentials and database.
+
+No code changes yet.
+
+</details>
+
 </details>
 
 </details>
