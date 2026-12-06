@@ -20653,6 +20653,70 @@ Share the outputs.
 
 We will commit this step after confirming the connection and all tests pass.
 
+---
+
+Excellent. Step 2 passes all verification checks.
+
+Verified
+
+### **1. Verification results**
+
+| Check                       | Result               |
+| --------------------------- | -------------------- |
+| SQLAlchemy URL construction | Passed               |
+| Password masking            | Passed               |
+| PostgreSQL connection       | Passed               |
+| Database selected           | `healthcare_dw`      |
+| Database user               | `postgres`           |
+| Automated tests             | 30 passed            |
+| Git whitespace check        | Clean                |
+| Working tree changes        | Only `connection.py` |
+
+Your connection now uses SQLAlchemy's structured URL construction. Both the application and Alembic follow the same approach.
+
+### **2. Create the commit**
+
+Stage the file:
+
+```
+git add src/database/connection.py
+```
+
+Use this conventional commit:
+
+```
+
+git commit -m "refactor(database): build connection URL with SQLAlchemy URL.create" `
+  -m "Replace manual database URL interpolation with SQLAlchemy URL.create." `
+  -m "Handle special characters in database credentials safely." `
+  -m "Preserve the existing engine and session factory configuration." `
+  -m "Keep database connection settings centralized in application settings."
+
+```
+
+Verify:
+
+```
+git status
+git log -1 --oneline
+```
+
+### **3. Next step: Database migration testing**
+
+After this commit, we will test migrations against a separate, empty PostgreSQL database.
+
+This is important because generating offline SQL does not prove successful execution against a fresh database.
+
+Our test will verify:
+
+1. Alembic creates all three tables.
+2. The `rejected_records.etl_run_id` column exists.
+3. The foreign key and index exist.
+4. The migration version reaches `cb83a997ea91`.
+5. The existing `healthcare_dw` database stays untouched.
+
+We will use a separate test database and never run destructive migration commands against your existing database.
+
 </details>
 
 </details>
