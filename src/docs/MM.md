@@ -20384,6 +20384,85 @@ Share the output.
 
 I want to identify every reference to `create_database()` and `Base.metadata.create_all()` before changing the initialization process. We will preserve anything required by your tests and avoid disrupting your existing PostgreSQL database.
 
+---
+
+Your search confirms the issue is isolated to the application startup code.
+
+Here is what we found:
+
+| Location                  | Finding                                  | Action                     |
+| ------------------------- | ---------------------------------------- | -------------------------- |
+| `main.py`                 | Imports and calls `create_database()`    | Remove both                |
+| `src/database/init_db.py` | Calls `Base.metadata.create_all()`       | Retire this module         |
+| `tests/`                  | No references found                      | No test changes needed yet |
+| `src/docs/MM.md`          | Contains historical implementation notes | Preserve the history       |
+| `__pycache__/`            | Contains generated Python bytecode       | Ignore                     |
+
+We should make Alembic the only mechanism for managing database schemas.
+
+## **Step 1: Confirm your feature branch**
+
+Run:
+
+```
+git branch --show-current
+git status --short
+```
+
+Expected branch:
+
+```
+feat/database-lifecycle-management
+```
+
+If you are on this branch and your working tree is clean, proceed.
+
+## **Step 2: Update&#x20;**`main.py`
+
+Replace the entire contents of:
+
+`main.py`
+
+with:
+
+```
+from pathlib import Pathfrom src.pipeline.orchestrator import ETLOrchestratordef main():    orchestrator = ETLOrchestrator(        config_path=Path("config/sources.yaml"),    )    results = orchestrator.run_all()    successful = sum(result.status == "SUCCESS" for result in results)    failed = sum(result.status == "FAILED" for result in results)    print("\nETL ORCHESTRATION SUMMARY")    print("=" * 50)    for result in results:        print(f"\nSource: {result.source_system}")        print(f"File: {result.source_file}")        print(f"Status: {result.status}")        print(f"Loaded records: {result.loaded_records}")        if result.error_message:            print(f"Error: {result.error_message}")    print("\n" + "=" * 50)    print(f"Total sources: {len(results)}")    print(f"Successful: {successful}")    print(f"Failed: {failed}")    print("=" * 50)if __name__ == "__main__":    main()
+```
+
+This removes automatic schema creation from application startup.
+
+## **Step 3: Remove the obsolete initialization module**
+
+Delete:
+
+```
+src/database/init_db.py
+```
+
+The project no longer needs `create_database()` because Alembic handles schema creation and updates.
+
+Do not delete your existing PostgreSQL tables or records.
+
+## **Step 4: Verify the changes**
+
+Run:
+
+```
+Get-ChildItem -Path src,tests,main.py -Recurse -File |
+    Where-Object { $_.FullName -notmatch "__pycache__" } |
+    Select-String -Pattern "create_database|create_all"
+```
+
+Then:
+
+```
+python -m pytest -v
+```
+
+Share the outputs, including the branch verification.
+
+We will review these results before moving to the next step. No commit yet.
+
 </details>
 
 <br/><hr/><br/>
