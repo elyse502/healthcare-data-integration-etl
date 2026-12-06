@@ -1,12 +1,9 @@
 from pathlib import Path
 
-from src.database.init_db import create_database
 from src.pipeline.orchestrator import ETLOrchestrator
 
 
 def main():
-    create_database()
-
     orchestrator = ETLOrchestrator(
         config_path=Path("config/sources.yaml"),
     )
