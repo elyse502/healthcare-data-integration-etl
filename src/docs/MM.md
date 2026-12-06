@@ -21152,6 +21152,57 @@ I will review the setup instructions for:
 
 We will update only what is missing, preserve your existing documentation, rerun the relevant checks, and commit the completed documentation with a detailed Conventional Commit message.
 
+---
+
+I reviewed your README. The main setup instructions still use the old database initialization method:
+
+```
+from src.database.init_db import init_dbinit_db()
+```
+
+Sprint 30 removed `src/database/init_db.py`. Alembic now owns schema creation and upgrades.
+
+There are also two documentation inconsistencies:
+
+- The project structure still lists `src/database/init_db.py`.
+- The environment example refers to `DATABASE_URL`, while your current settings use separate `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER`, and `DATABASE_PASSWORD` variables.
+
+We should correct these before calling the README complete.&#x20;
+
+Pasted text(3).txt
+
+## **What else needs correction**
+
+The README should document this sequence:
+
+1. Clone the repository.
+2. Create and activate a virtual environment.
+3. Install dependencies.
+4. Create the PostgreSQL database.
+5. Configure `.env`.
+6. Apply Alembic migrations with `python -m alembic upgrade head`.
+7. Run the ETL pipeline with `python main.py`.
+
+The application must not create tables automatically. Developers must apply migrations before running the pipeline.
+
+Before editing, let's verify the exact configuration and migration files in your repository.
+
+Run these commands from the project root:
+
+```
+Get-Content .env.example
+
+Get-Content requirements.txt
+
+Get-Content alembic.ini
+
+Get-Content alembic\env.py
+
+Get-ChildItem -Force | Select-Object Name, Mode
+```
+
+Share the outputs. I will use them to prepare accurate README changes, including the correct environment variables, migration commands, and project structure. We will preserve the rest of your existing README.
+
 </details>
 
 </details>
