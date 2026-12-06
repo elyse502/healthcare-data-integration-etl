@@ -20310,6 +20310,80 @@ I will review the startup flow, database connection management, and schema initi
 
 We will continue using the same workflow: one step at a time, explain the engineering decisions, write tests, verify the result, and finish each completed feature with a detailed conventional commit.
 
+---
+
+Yes. We should create a new feature branch for Sprint 30.
+
+Your current branch, `feat/config-driven-pipeline-orchestration`, contains the completed Sprint 29 work. Keep its history intact. Since the latest commit is already pushed and your working tree is clean, create a new branch from the current commit.
+
+## **1. Create the Sprint 30 branch**
+
+I recommend:
+
+`feat/database-lifecycle-management`
+
+Run:
+
+```
+git switch -c feat/database-lifecycle-management
+```
+
+Verify:
+
+```
+git branch --show-current
+git status
+```
+
+## **2. Initial code review**
+
+Your current startup flow has one issue worth addressing.
+
+In `main.py`:
+
+```
+from src.database.init_db import create_databasedef main():    create_database()
+```
+
+And in `src/database/init_db.py`:
+
+```
+def create_database():    """Create all database tables."""    Base.metadata.create_all(bind=engine)
+```
+
+`Base.metadata.create_all()` creates missing tables, but does not manage schema changes through your migration history.
+
+Since Alembic now manages your schema, normal application startup should not automatically create tables.
+
+Our target architecture:
+
+**Alembic**
+
+Creates and updates database schemas
+
+**PostgreSQL**
+
+Stores application data and ETL audit history
+
+**ETL application**
+
+Connects to the existing database and processes records
+
+We will also review your connection URL construction. SQLAlchemy's `URL.create()` offers safer handling of database credentials containing special characters.
+
+## **3. First action**
+
+After creating the branch, run:
+
+```
+Get-ChildItem -Path src,tests -Recurse -File |
+    Select-String -Pattern "create_database|create_all"
+```
+
+Share the output.
+
+I want to identify every reference to `create_database()` and `Base.metadata.create_all()` before changing the initialization process. We will preserve anything required by your tests and avoid disrupting your existing PostgreSQL database.
+
 </details>
 
 <br/><hr/><br/>
