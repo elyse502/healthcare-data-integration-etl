@@ -1,14 +1,16 @@
 from sqlalchemy import create_engine
+from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker
 
 from src.config.settings import settings
 
-DATABASE_URL = (
-    f"postgresql://{settings.database_user}:"
-    f"{settings.database_password}@"
-    f"{settings.database_host}:"
-    f"{settings.database_port}/"
-    f"{settings.database_name}"
+DATABASE_URL = URL.create(
+    drivername="postgresql",
+    username=settings.database_user,
+    password=settings.database_password,
+    host=settings.database_host,
+    port=settings.database_port,
+    database=settings.database_name,
 )
 
 engine = create_engine(
