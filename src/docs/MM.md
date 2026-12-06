@@ -21116,6 +21116,42 @@ We need to confirm:
 
 Afterward, we will review the README migration instructions and complete the Sprint 30 documentation before deciding whether another commit is needed.
 
+---
+
+Regression checks passed
+
+Your final checks are clean:
+
+- 30 tests passed in 3.76 seconds.
+- `git diff --check` reported no whitespace errors.
+- `git status -sb` shows a clean working tree.
+- Your local branch matches `origin/feat/database-lifecycle-management`. The earlier connection refactor commit has been pushed.
+
+Sprint 30's database lifecycle implementation now passes both automated tests and live PostgreSQL checks.
+
+## **Final Sprint 30 task: Documentation**
+
+Before closing the sprint, let's verify your README explains how a developer sets up the database from scratch.
+
+Please run:
+
+```
+Get-Content README.md
+```
+
+Share the output.
+
+I will review the setup instructions for:
+
+1. PostgreSQL installation and database creation.
+2. Environment variable configuration.
+3. Python dependency installation.
+4. Alembic migration commands.
+5. Running the ETL application after migrations.
+6. The distinction between applying migrations and starting the application.
+
+We will update only what is missing, preserve your existing documentation, rerun the relevant checks, and commit the completed documentation with a detailed Conventional Commit message.
+
 </details>
 
 </details>
