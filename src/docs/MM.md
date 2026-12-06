@@ -20576,6 +20576,83 @@ We will preserve your current PostgreSQL credentials and database.
 
 No code changes yet.
 
+---
+
+Thanks. Your configuration is straightforward, and we have everything needed for this change.
+
+Your `Settings` dataclass already provides the five connection parameters as typed values:
+
+- Host: `str`
+- Port: `int`
+- Database name: `str`
+- Username: `str`
+- Password: `str`
+
+We will leave `settings.py` unchanged.
+
+The improvement belongs in `src/database/connection.py`. SQLAlchemy's `URL.create()` accepts each connection component separately, so passwords containing special URL characters won't break connection parsing.
+
+## **Step 2: Update the database connection**
+
+Open:
+
+`src/database/connection.py`
+
+Replace the entire file with:
+
+```
+from sqlalchemy import create_enginefrom sqlalchemy.engine import URLfrom sqlalchemy.orm import sessionmakerfrom src.config.settings import settingsDATABASE_URL = URL.create(    drivername="postgresql",    username=settings.database_user,    password=settings.database_password,    host=settings.database_host,    port=settings.database_port,    database=settings.database_name,)engine = create_engine(    DATABASE_URL,    echo=False,    future=True,)SessionLocal = sessionmaker(    bind=engine,    autoflush=False,    autocommit=False,)
+```
+
+### **Why this implementation?**
+
+`URL.create()` accepts connection details separately.
+
+For example, a password containing `@` won't be mistaken for the boundary between the password and hostname.
+
+SQLAlchemy handles the necessary URL encoding internally.
+
+We also preserve:
+
+- Your existing PostgreSQL engine.
+- Your `SessionLocal` factory.
+- Your current session configuration.
+- Your application settings.
+
+Alembic already uses `URL.create()`, so both database connection paths follow the same approach.
+
+## **Step 3: Verify the connection**
+
+First, inspect the generated URL without exposing your password:
+
+```
+python -c "from src.database.connection import DATABASE_URL; print(DATABASE_URL.render_as_string(hide_password=True))"
+```
+
+Next, verify the actual PostgreSQL connection:
+
+```
+python -c "from sqlalchemy import text; from src.database.connection import engine; connection = engine.connect(); print(connection.execute(text('SELECT current_database(), current_user')).one()); connection.close()"
+```
+
+Then run the complete test suite:
+
+```
+python -m pytest -v
+```
+
+Finally:
+
+```
+git diff --check
+git status --short
+git diff -- src/database/connection.py
+```
+
+Share the outputs.
+
+We will commit this step after confirming the connection and all tests pass.
+
 </details>
 
 </details>
