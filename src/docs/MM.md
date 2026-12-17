@@ -24172,6 +24172,321 @@ git status --short
 
 Share all three outputs. If the full suite passes, we'll prepare the retry integration commit, then commit the README separately.
 
+---
+
+Excellent. Both commits are now pushed successfully.
+
+Branch synchronized
+
+Your final Git status confirms:
+
+```
+## feat/pipeline-reliability-observability...origin/feat/pipeline-reliability-observability
+```
+
+The working tree is clean. Your local branch matches the remote branch.
+
+### **Sprint 31 progress**
+
+Completed and pushed:
+
+1. Failure-stage execution timing.
+2. Failure timing logs.
+3. Multi-source execution summaries.
+4. Data profiler test coverage.
+5. Consolidated data quality reports.
+6. Database retry configuration.
+7. Transient database error classification.
+8. Retry with exponential backoff.
+9. Fresh database sessions for persistence attempts.
+10. Protection against uncertain commit outcomes.
+11. Retry exhaustion and failure-audit tests.
+12. README documentation updates.
+
+### **Remaining Sprint 31 verification**
+
+Before declaring Sprint 31 complete, I want to verify one acceptance criterion carefully: integration tests for critical database interactions.
+
+The live PostgreSQL run confirms normal end-to-end persistence. Our automated retry tests also cover simulated database failures. We should check whether the automated suite includes tests against a real PostgreSQL database.
+
+Run:
+
+```
+Get-ChildItem tests -File | Select-Object Name
+```
+
+Share the output. We'll compare the existing tests against the Sprint 31 acceptance criteria and identify the next implementation step without duplicating existing work.
+
+One environment reminder: your PowerShell session still targets `healthcare_dw_migration_test` if the process-level override is still active. Remove it when finished testing:
+
+```
+Remove-Item Env:DATABASE_NAME
+```
+
+---
+
+Your test suite has 14 test modules. The filenames show strong unit and component-level coverage, but no dedicated integration-test module.
+
+I don't want to conclude integration tests are missing based on filenames alone. Some integration tests might live inside `test_etl_pipeline.py`.
+
+### **Next step: inspect database test coverage**
+
+Run:
+
+```
+Get-ChildItem tests -Recurse -File |
+    Select-String -Pattern "create_engine|SessionLocal|sessionmaker|postgresql|sqlite|integration|Base.metadata"
+```
+
+Also check whether you have shared pytest fixtures:
+
+```
+Get-ChildItem -Path . -Filter conftest.py -Recurse
+```
+
+Share both outputs.
+
+We'll determine whether your automated tests exercise real database interactions or rely entirely on mocked sessions. Then we'll decide whether Sprint 31 needs a dedicated PostgreSQL integration-test setup.
+
+---
+
+The output confirms an important gap.
+
+Your current automated database tests mock `SessionLocal`. They test transaction and retry behaviour, but they do not exercise SQLAlchemy against a real database.
+
+Your live PostgreSQL run provides useful manual integration evidence. It does not replace repeatable automated integration tests.
+
+I also noticed your `conftest.py` search included `.venv`. The results show no project-level `conftest.py`.
+
+### **Proposed next Sprint 31 step**
+
+Add automated PostgreSQL integration tests for critical persistence behaviour.
+
+I recommend testing:
+
+1. Successful patient persistence.
+2. Rejected-record persistence with the correct ETL run relationship.
+3. Transaction rollback when persistence fails.
+4. Database uniqueness and foreign-key constraints.
+
+Use the existing `healthcare_dw_migration_test` database, never the primary database. Keep integration tests separate from the ordinary unit-test suite so developers control when they run.
+
+Before implementation, let's inspect your database configuration and models. We need a reliable test setup with safeguards against accidental writes to `healthcare_dw`.
+
+Run these commands:
+
+```
+Get-Content src/database/connection.py
+Get-Content src/database/models.py
+Get-Content src/config/settings.py
+Get-Content .gitignore
+```
+
+Also check your test-related project configuration:
+
+```
+Get-ChildItem -Force -File |
+    Where-Object { $_.Name -match "pytest|pyproject|tox|setup.cfg" } |
+    Select-Object Name
+```
+
+Share the outputs. Do not include your `.env` contents or database password.
+
+I'll use the actual implementation to design the integration-test fixtures, database safety checks, and migration setup.
+
+---
+
+Your database design supports the integration tests we discussed.
+
+A few important details:
+
+- `Patient.patient_id` has a unique constraint.
+- `RejectedRecord.etl_run_id` references `ETLRun.id`.
+- The foreign key uses `ON DELETE SET NULL`.
+- Your application uses a global SQLAlchemy engine and session factory.
+- Your settings load once when the application imports them.
+- You have no project-level pytest configuration or shared fixtures.
+
+We should avoid `Base.metadata.create_all()` in integration tests. Your project uses Alembic as the schema authority. The integration database should receive the same migrations as a deployment database.
+
+### **Step 1. Inspect the persistence workflow**
+
+Before designing fixtures, I want to see how your pipeline writes records and manages transactions.
+
+Run:
+
+```
+Get-Content src/pipeline/etl_pipeline.py
+Get-Content src/load/loader.py
+Get-Content src/load/rejected_repository.py
+Get-Content src/load/run_repository.py
+```
+
+Also inspect the migration environment:
+
+```
+Get-Content alembic/env.py
+```
+
+Share the outputs. We'll use them to choose the smallest reliable integration-test design, without changing your existing application architecture unnecessarily.
+
+---
+
+The persistence workflow confirms we should test the complete database transaction, not only individual repositories.
+
+Your pipeline writes three related pieces of data in one transaction:
+
+1. An `ETLRun` record.
+2. Any rejected records linked through `etl_run_id`.
+3. Valid patient records.
+
+The transaction commits only after all three operations succeed. This gives us a strong integration-test target.
+
+One important design decision: your application engine is created at import time from `settings`. We should avoid changing global settings or rebinding the production session factory during tests. A separate test engine and explicit dependency injection would offer better isolation, but that requires an application change. We should first inspect whether a smaller test-only approach works with your current structure.
+
+### **Recommended test strategy**
+
+We can reuse your existing PostgreSQL migration test database, provided we isolate every test inside an outer transaction and roll it back afterward.
+
+SQLAlchemy supports this through `join_transaction_mode="create_savepoint"`. The pipeline's internal commits then operate through savepoints, while the test fixture retains control of the outer transaction.
+
+This avoids:
+
+- Deleting existing test database records.
+- Recreating tables during tests.
+- Modifying production database configuration.
+- Adding test-only application dependencies.
+
+Before implementing, I want to inspect the existing pipeline test conventions and migration files.
+
+Run:
+
+```
+Get-Content tests/test_etl_pipeline.py -TotalCount 100
+Get-ChildItem alembic/versions -File | Select-Object Name
+Get-Content requirements.txt
+```
+
+We'll build the integration tests around your existing patterns and verify the test database name before allowing any writes.
+
+---
+
+We have enough information to define the first integration test.
+
+Your existing test database has both Alembic migrations applied. The current schema includes the patient table, ETL run history, and rejected-record relationship.
+
+We'll add a separate `tests/integration/` directory. The first test will verify a successful database transaction containing:
+
+- One successful ETL run.
+- One valid patient.
+- One rejected record linked to the ETL run.
+
+We'll keep the test isolated from your existing unit tests.
+
+### **Step 1.1. Confirm the test database and tracker requirements**
+
+Before writing fixtures, let's verify two details.
+
+First, confirm the active database configuration and branch:
+
+```
+python -c "from src.config.settings import settings; print('Configured database:', settings.database_name)"
+git status -sb
+```
+
+The configured database must be:
+
+```
+healthcare_dw_migration_test
+```
+
+Second, inspect the ETL run tracker:
+
+```
+Get-Content src/monitoring/run_tracker.py
+Get-Content src/monitoring/timer.py
+```
+
+I want to construct realistic validation data and ETL run records using your existing classes.
+
+Our integration tests will use an outer PostgreSQL transaction with SQLAlchemy savepoints. Pipeline commits will remain inside the test transaction, which the fixture rolls back afterward. We won't truncate tables or modify the migration history.
+
+Share those outputs before we implement the first test.
+
+---
+
+<details>
+<summary>Next</summary>
+Your database configuration is correct. The application currently targets `healthcare_dw_migration_test`, and your branch is synchronized with GitHub.
+
+I also see `src/docs/MM.md` has uncommitted changes. I'll preserve those changes. I won't inspect or overwrite the file. We'll include the existing documentation changes in the relevant commit, as previously agreed.
+
+The tracker gives us everything needed to create realistic ETL run records. We can now start implementation.
+
+### **Step 1.2. Create a safe PostgreSQL integration fixture**
+
+We'll create:
+
+```
+tests/
+└── integration/
+    └── conftest.py
+```
+
+The fixture will enforce three safeguards:
+
+1. The configured database name must equal `healthcare_dw_migration_test`.
+2. PostgreSQL must confirm the actual connected database name.
+3. Alembic must report revision `cb83a997ea91`.
+
+It will then start an outer transaction. Each test will use a SQLAlchemy session with savepoint-based commits. The fixture will roll back the outer transaction after each test.
+
+This preserves existing database records and avoids `create_all()`.
+
+Create the directory:
+
+```
+New-Item -ItemType Directory -Force tests/integration
+```
+
+Create `tests/integration/conftest.py` with the following complete content:
+
+```
+import pytestfrom sqlalchemy import create_engine, textfrom sqlalchemy.orm import Sessionfrom sqlalchemy.pool import NullPoolfrom src.config.settings import settingsfrom src.database.connection import DATABASE_URLEXPECTED_DATABASE = "healthcare_dw_migration_test"EXPECTED_ALEMBIC_REVISION = "cb83a997ea91"@pytest.fixturedef integration_session():    """Provide an isolated PostgreSQL session for integration tests."""    if settings.database_name != EXPECTED_DATABASE:        pytest.fail(            "Integration tests require DATABASE_NAME="            f"{EXPECTED_DATABASE!r}. "            f"Current setting: {settings.database_name!r}"        )    test_engine = create_engine(        DATABASE_URL,        poolclass=NullPool,    )    try:        with test_engine.connect() as connection:            outer_transaction = connection.begin()            session = None            try:
+```
+
+### **Why this fixture matters**
+
+- It refuses to run against your primary database.
+- It verifies the actual PostgreSQL connection.
+- It checks your migration version.
+- Internal session commits use savepoints.
+- The outer transaction rolls back after every test.
+
+No production application code changes are needed for this fixture.
+
+### **Verify Step 1.2**
+
+Run:
+
+```
+python -m pytest tests/integration -v
+```
+
+There are no integration tests yet, so pytest might report that no tests were collected. For now, we want to verify the directory and fixture syntax.
+
+Then run:
+
+```
+python -m compileall tests/integration
+git diff --check
+git status --short
+```
+
+Share the outputs. We'll create the first actual PostgreSQL integration test after verifying the fixture.
+
+</details>
+
 </details>
 
 </details>
