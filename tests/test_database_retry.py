@@ -5,6 +5,7 @@ from sqlalchemy.exc import DBAPIError
 
 from src.database.retry import (
     execute_with_retry,
+    is_commit_outcome_unknown,
     is_transient_database_error,
 )
 
@@ -204,3 +205,41 @@ def test_rejects_negative_retry_configuration(
             base_delay=base_delay,
             max_delay=max_delay,
         )
+
+
+@pytest.mark.parametrize(
+    "sqlstate",
+    [
+        "08006",
+        "57P01",
+        "57P02",
+        "57P03",
+    ],
+)
+def test_identifies_uncertain_commit_outcomes(sqlstate):
+    error = make_database_error(sqlstate=sqlstate)
+
+    assert is_commit_outcome_unknown(error) is True
+
+
+def test_identifies_invalidated_connection_as_uncertain_commit():
+    error = make_database_error(
+        connection_invalidated=True,
+    )
+
+    assert is_commit_outcome_unknown(error) is True
+
+
+@pytest.mark.parametrize(
+    "sqlstate",
+    [
+        "40001",
+        "40P01",
+        "55P03",
+        "23505",
+    ],
+)
+def test_identifies_confirmed_transaction_errors(sqlstate):
+    error = make_database_error(sqlstate=sqlstate)
+
+    assert is_commit_outcome_unknown(error) is False

@@ -1,9 +1,15 @@
 from pathlib import Path
 
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from src.database.connection import SessionLocal
 from src.database.models import ETLRun, RejectedRecord
+from src.database.retry import (
+    CommitOutcomeUnknownError,
+    execute_with_retry,
+    is_commit_outcome_unknown,
+)
 from src.extract.factory import ExtractorFactory
 from src.load.loader import DataLoader
 from src.load.rejected_repository import RejectedRecordRepository
@@ -171,7 +177,9 @@ class ETLPipeline:
     ) -> None:
         """Persist one ETL execution in a single database transaction."""
 
-        # Create the ETL run before persisting rejected records.
+        if context.session is None:
+            raise RuntimeError("A database session is required for persistence.")
+
         run = self._save_pipeline_run(
             context=context,
             source=source,
@@ -179,10 +187,8 @@ class ETLPipeline:
             status="SUCCESS",
         )
 
-        # Execute INSERT to obtain the generated ETL run ID.
         context.session.flush()
 
-        # Associate rejected records with this execution.
         self._save_rejected_records(
             validation=validation,
             source_system=source_system,
@@ -206,7 +212,54 @@ class ETLPipeline:
             duration=context.timer.total_time,
         )
 
-        context.session.commit()
+        try:
+            context.session.commit()
+        except DBAPIError as error:
+            if is_commit_outcome_unknown(error):
+                raise CommitOutcomeUnknownError(
+                    "The database connection failed during commit. "
+                    "The transaction outcome is unknown. "
+                    "Automatic retry has been stopped."
+                ) from error
+
+            raise
+
+    def _persist_attempt(
+        self,
+        validation,
+        source: Path,
+        source_system: str,
+        context: PipelineContext,
+    ) -> None:
+        """Execute persistence using a fresh database session."""
+
+        with SessionLocal() as session:
+            attempt_context = PipelineContext(
+                session=session,
+                timer=context.timer,
+                tracker=context.tracker,
+                extracted_records=context.extracted_records,
+            )
+
+            try:
+                self._persist(
+                    validation=validation,
+                    source=source,
+                    source_system=source_system,
+                    context=attempt_context,
+                )
+
+            except Exception:
+                try:
+                    session.rollback()
+                except Exception:
+                    logger.exception(
+                        "Database rollback failed after persistence error."
+                    )
+
+                raise
+
+            context.loaded_records = attempt_context.loaded_records
 
     def run(
         self,
@@ -217,87 +270,97 @@ class ETLPipeline:
         logger.info("=" * 60)
         logger.info("Starting ETL Pipeline")
 
-        with SessionLocal() as session:
-            context = PipelineContext(session=session)
+        context = PipelineContext()
 
-            try:
-                dataframe = context.timer.measure(
-                    "Extraction",
-                    lambda: self._extract(
-                        source,
-                        source_type,
-                    ),
-                )
-                context.extracted_records = len(dataframe)
+        try:
+            dataframe = context.timer.measure(
+                "Extraction",
+                lambda: self._extract(
+                    source,
+                    source_type,
+                ),
+            )
+            context.extracted_records = len(dataframe)
 
-                profile = context.timer.measure(
-                    "Profiling",
-                    lambda: self._profile(dataframe),
-                )
+            profile = context.timer.measure(
+                "Profiling",
+                lambda: self._profile(dataframe),
+            )
 
-                dataframe = context.timer.measure(
-                    "Transformation",
-                    lambda: self._transform(
-                        dataframe,
-                        source_system,
-                    ),
-                )
+            dataframe = context.timer.measure(
+                "Transformation",
+                lambda: self._transform(
+                    dataframe,
+                    source_system,
+                ),
+            )
 
-                validation = context.timer.measure(
-                    "Validation",
-                    lambda: self._validate(dataframe),
-                )
+            validation = context.timer.measure(
+                "Validation",
+                lambda: self._validate(dataframe),
+            )
 
-                DataQualityReport.log(
-                    source_system=source_system,
-                    profile=profile,
-                    validation=validation,
-                )
+            DataQualityReport.log(
+                source_system=source_system,
+                profile=profile,
+                validation=validation,
+            )
 
-                self._persist(
+            execute_with_retry(
+                lambda: self._persist_attempt(
                     validation=validation,
                     source=source,
                     source_system=source_system,
                     context=context,
                 )
+            )
 
-                logger.info(
-                    "Pipeline completed successfully. Loaded %s records.",
-                    context.loaded_records,
+            logger.info(
+                "Pipeline completed successfully. Loaded %s records.",
+                context.loaded_records,
+            )
+
+            logger.info("\n%s", context.timer.summary())
+
+            return validation.valid_data
+
+        except Exception as error:
+            if isinstance(error, CommitOutcomeUnknownError):
+                logger.critical(
+                    "ETL persistence outcome is unknown for source %s. "
+                    "Skipping failure audit to avoid recording a potentially "
+                    "successful transaction as failed.",
+                    source_system,
+                    exc_info=True,
                 )
-
                 logger.info("\n%s", context.timer.summary())
+                raise
 
-                return validation.valid_data
+            logger.exception("Pipeline execution failed")
+            logger.info("\n%s", context.timer.summary())
 
-            except Exception as error:
-                context.session.rollback()
+            try:
+                with SessionLocal() as audit_session:
+                    self._save_pipeline_run(
+                        context=context,
+                        source=source,
+                        source_system=source_system,
+                        status="FAILED",
+                        error_message=str(error),
+                        session=audit_session,
+                    )
 
-                logger.exception("Pipeline execution failed")
-                logger.info("\n%s", context.timer.summary())
+                    audit_session.commit()
 
-                try:
-                    with SessionLocal() as audit_session:
-                        self._save_pipeline_run(
-                            context=context,
-                            source=source,
-                            source_system=source_system,
-                            status="FAILED",
-                            error_message=str(error),
-                            session=audit_session,
-                        )
-
-                        audit_session.commit()
-
-                        logger.info(
-                            "Failed ETL run recorded for source: %s",
-                            source_system,
-                        )
-
-                except Exception:
-                    logger.exception(
-                        "Failed to persist the ETL failure record for source: %s",
+                    logger.info(
+                        "Failed ETL run recorded for source: %s",
                         source_system,
                     )
 
-                raise
+            except Exception:
+                logger.exception(
+                    "Failed to persist the ETL failure record for source: %s",
+                    source_system,
+                )
+
+            raise

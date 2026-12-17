@@ -10,6 +10,10 @@ from src.logging.logger import logger
 T = TypeVar("T")
 
 
+class CommitOutcomeUnknownError(RuntimeError):
+    """Raised when a database commit outcome cannot be confirmed."""
+
+
 TRANSIENT_SQLSTATE_CODES = {
     "40001",  # Serialization failure
     "40P01",  # Deadlock detected
@@ -36,6 +40,29 @@ def is_transient_database_error(error: DBAPIError) -> bool:
         return False
 
     return sqlstate.startswith("08") or sqlstate in TRANSIENT_SQLSTATE_CODES
+
+
+def is_commit_outcome_unknown(error: DBAPIError) -> bool:
+    """Identify database errors with an uncertain commit outcome."""
+
+    if error.connection_invalidated:
+        return True
+
+    original_error = error.orig
+
+    sqlstate = getattr(original_error, "pgcode", None)
+
+    if sqlstate is None:
+        sqlstate = getattr(original_error, "sqlstate", None)
+
+    if sqlstate is None:
+        return False
+
+    return sqlstate.startswith("08") or sqlstate in {
+        "57P01",
+        "57P02",
+        "57P03",
+    }
 
 
 def execute_with_retry(

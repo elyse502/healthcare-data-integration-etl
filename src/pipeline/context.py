@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
+
 from sqlalchemy.orm import Session
+
 from src.monitoring.run_tracker import ETLRunTracker
 from src.monitoring.timer import StageTimer
 
@@ -7,7 +9,8 @@ from src.monitoring.timer import StageTimer
 @dataclass
 class PipelineContext:
     """Shared resources for one ETL execution."""
-    session: Session
+
+    session: Session | None = None
 
     timer: StageTimer = field(default_factory=StageTimer)
 
