@@ -22736,6 +22736,214 @@ python -m pytest tests/test_data_quality_report.py -v
 
 Share the result. Then we'll run the full suite once more and prepare the commit for Step 5.
 
+<details>
+<summary>Next</summary>
+
+Sprint 31, Step 5 is complete.
+
+Your verification confirms:
+
+- 43 tests passed.
+- Commit `abd63f4` was created successfully.
+- The commit was pushed to `origin/feat/pipeline-reliability-observability`.
+- Local and remote branches are synchronized.
+- Working tree is clean.
+
+The consolidated data quality report now forms part of each ETL pipeline execution. It reports profiling metrics, valid and rejected records, and validation issues by rule.
+
+Let's move to the next Sprint 31 item: controlled retries for transient database failures.
+
+Before implementation, we need to understand the current database persistence flow. Retrying database operations without respecting transaction boundaries risks duplicate writes or failed sessions.
+
+### **Step 6: Inspect database retry requirements**
+
+Please run these commands:
+
+```
+Get-Content src/load/loader.py
+Get-Content src/load/repository.py
+Get-Content src/load/run_repository.py
+```
+
+Also check whether retry logic or database exception handling already exists:
+
+```
+Get-ChildItem src -Recurse -Filter *.py |
+    Select-String -Pattern "retry|OperationalError|DBAPIError|IntegrityError|commit|rollback"
+```
+
+Share the output.
+
+We'll use the existing architecture to decide:
+
+1. Which database operations need retries.
+2. Which exceptions qualify as transient.
+3. How to handle failed transactions between attempts.
+4. How to test retry limits and recovery.
+
+We'll implement one focused change, test it, review it, and commit it before moving forward.
+
+---
+
+The inspection reveals an important design detail.
+
+Your patient repository performs a PostgreSQL upsert through `session.execute()`. It does not commit independently. The pipeline controls the transaction and commits after the loading and audit operations.
+
+This is the right boundary to consider when designing retries.
+
+A retry must account for SQLAlchemy's transaction state. After a database error, the current transaction often requires a rollback before another attempt. We should avoid retrying the entire pipeline because extraction, transformation, validation, and audit persistence have different failure characteristics.
+
+### **Step 6.1: Inspect transaction boundaries**
+
+Please share these files:
+
+```
+Get-Content src/pipeline/etl_pipeline.py
+Get-Content src/database/connection.py
+Get-Content src/pipeline/context.py
+```
+
+Also inspect the existing pipeline tests:
+
+```
+Get-Content tests/test_etl_pipeline.py
+```
+
+I want to establish:
+
+- Where the database transaction begins and ends.
+- Which operations share the same session.
+- How the pipeline records failed runs.
+- Whether a retry would affect rejected-record persistence.
+- How existing tests mock database sessions.
+
+After reviewing these, we'll choose a retry strategy with controlled attempts, explicit exception handling, and tests for both successful recovery and exhausted retries.
+
+---
+
+The transaction flow is now clear. There is one important design decision before we implement retries.
+
+### **What your current pipeline does**
+
+Your main ETL transaction includes:
+
+1. Creating the successful ETL run record.
+2. Flushing the run to obtain its database ID.
+3. Saving rejected records.
+4. Upserting valid patient records.
+5. Updating the ETL run status.
+6. Committing the transaction.
+
+If any operation fails, the pipeline rolls back the entire transaction. It then uses a separate session to record the failed run.
+
+This preserves consistency between patient records, rejected records, and ETL execution history.
+
+### **Recommended retry design**
+
+I recommend a dedicated database retry utility rather than placing retry loops inside `ETLPipeline`.
+
+The utility should:
+
+- Retry only transient database errors.
+- Use SQLAlchemy's `OperationalError` and selected `DBAPIError` cases.
+- Roll back the session after each failed attempt.
+- Use a configurable maximum attempt count.
+- Apply exponential backoff between attempts.
+- Re-raise the original exception after exhausting retries.
+
+One important distinction: we should not retry every `OperationalError` blindly. Connection failures and temporary database unavailability deserve retries. Invalid SQL, integrity violations, and programming errors do not.
+
+We should also retry the complete transaction, not an isolated SQL statement after a transaction failure. PostgreSQL transactions enter an aborted state after many database errors.
+
+### **Step 6.2: Inspect the current configuration structure**
+
+Before introducing retry settings, let's inspect how your project manages configuration.
+
+Run:
+
+```
+Get-Content src/config/settings.py
+Get-Content src/config/loader.py
+Get-Content .env.example
+Get-Content requirements.txt
+```
+
+I want to determine whether retry settings belong in your existing application settings or in a dedicated database configuration.
+
+We'll keep the first implementation focused and independently testable.
+
+---
+
+Your configuration is straightforward. We already have a central `Settings` dataclass, so database retry parameters belong there.
+
+I recommend three settings:
+
+| Setting               | Default | Purpose                                          |
+| --------------------- | ------- | ------------------------------------------------ |
+| `DB_MAX_RETRIES`      | 3       | Maximum retry attempts after the initial attempt |
+| `DB_RETRY_BASE_DELAY` | 1.0     | Initial delay in seconds                         |
+| `DB_RETRY_MAX_DELAY`  | 8.0     | Maximum delay between attempts                   |
+
+We'll use exponential backoff:
+
+- Attempt 1 fails, wait 1 second.
+- Attempt 2 fails, wait 2 seconds.
+- Attempt 3 fails, wait 4 seconds.
+- Stop after the configured retry limit.
+
+One correction to the earlier design: the retry utility should wrap the complete database transaction. It should not retry individual statements using a session whose transaction has failed.
+
+### **Step 6.3: Add retry settings**
+
+Open:
+
+```
+src/config/settings.py
+```
+
+Update the `Settings` dataclass and its initialization as follows.
+
+```
+from dataclasses import dataclassfrom dotenv import load_dotenvimport osload_dotenv()@dataclass(frozen=True)class Settings:    database_host: str    database_port: int    database_name: str    database_user: str    database_password: str    db_max_retries: int    db_retry_base_delay: float    db_retry_max_delay: floatsettings = Settings(    database_host=os.getenv("DATABASE_HOST", "localhost"),    database_port=int(os.getenv("DATABASE_PORT", 5432)),    database_name=os.getenv("DATABASE_NAME", "healthcare_dw"),    database_user=os.getenv("DATABASE_USER", "postgres"),    database_password=os.getenv("DATABASE_PASSWORD", ""),    db_max_retries=int(os.getenv("DB_MAX_RETRIES", 3)),    db_retry_base_delay=float(os.getenv("DB_RETRY_BASE_DELAY", 1.0)),    db_retry_max_delay=float(os.getenv("DB_RETRY_MAX_DELAY", 8.0)),)
+```
+
+Then update `.env.example` by adding:
+
+```
+# Database retry configuration
+DB_MAX_RETRIES=3
+DB_RETRY_BASE_DELAY=1.0
+DB_RETRY_MAX_DELAY=8.0
+```
+
+These settings will remain configurable without changing application code.
+
+### **Verify this step**
+
+Run:
+
+```
+python -c "from src.config.settings import settings; print(settings.db_max_retries, settings.db_retry_base_delay, settings.db_retry_max_delay)"
+```
+
+Expected output with default settings:
+
+```
+3 1.0 8.0
+```
+
+Also run:
+
+```
+python -m pytest tests/test_config_loader.py -v
+```
+
+Share both outputs.
+
+We won't implement the retry utility until these settings load correctly.
+
+</details>
+
 </details>
 
 </details>
