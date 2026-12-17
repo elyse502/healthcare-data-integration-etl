@@ -326,3 +326,57 @@ def test_pipeline_rolls_back_rejections_when_loading_fails(monkeypatch):
     assert failure_audit_arguments["session"] is audit_session
 
     audit_session.commit.assert_called_once()
+
+
+def test_failed_pipeline_logs_execution_timing_summary(monkeypatch):
+    primary_session = MagicMock()
+    audit_session = MagicMock()
+
+    primary_context = MagicMock()
+    primary_context.__enter__.return_value = primary_session
+
+    audit_context = MagicMock()
+    audit_context.__enter__.return_value = audit_session
+
+    session_factory = MagicMock(side_effect=[primary_context, audit_context])
+
+    monkeypatch.setattr(
+        "src.pipeline.etl_pipeline.SessionLocal",
+        session_factory,
+    )
+
+    timestamps = iter([10.0, 12.5])
+
+    monkeypatch.setattr(
+        "src.monitoring.timer.perf_counter",
+        lambda: next(timestamps),
+    )
+
+    logger_mock = MagicMock()
+
+    monkeypatch.setattr(
+        "src.pipeline.etl_pipeline.logger",
+        logger_mock,
+    )
+
+    pipeline = ETLPipeline()
+
+    pipeline._extract = MagicMock(side_effect=RuntimeError("Extraction failed"))
+
+    with pytest.raises(RuntimeError, match="Extraction failed"):
+        pipeline.run(
+            source=Path("patients.csv"),
+            source_system="hospital_a",
+            source_type="csv",
+        )
+
+    timing_calls = [
+        call_args
+        for call_args in logger_mock.info.call_args_list
+        if call_args.args and call_args.args[0] == "\n%s"
+    ]
+
+    assert len(timing_calls) == 1
+    assert "Extraction" in timing_calls[0].args[1]
+    assert "2.500 s" in timing_calls[0].args[1]
+    assert "Total" in timing_calls[0].args[1]

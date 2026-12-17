@@ -249,6 +249,7 @@ class ETLPipeline:
                 context.session.rollback()
 
                 logger.exception("Pipeline execution failed")
+                logger.info("\n%s", context.timer.summary())
 
                 try:
                     with SessionLocal() as audit_session:
