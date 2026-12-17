@@ -162,6 +162,52 @@ class ETLPipeline:
 
         return run
 
+    def _persist(
+        self,
+        validation,
+        source: Path,
+        source_system: str,
+        context: PipelineContext,
+    ) -> None:
+        """Persist one ETL execution in a single database transaction."""
+
+        # Create the ETL run before persisting rejected records.
+        run = self._save_pipeline_run(
+            context=context,
+            source=source,
+            source_system=source_system,
+            status="SUCCESS",
+        )
+
+        # Execute INSERT to obtain the generated ETL run ID.
+        context.session.flush()
+
+        # Associate rejected records with this execution.
+        self._save_rejected_records(
+            validation=validation,
+            source_system=source_system,
+            etl_run_id=run.id,
+            context=context,
+        )
+
+        context.timer.measure(
+            "Loading",
+            lambda: self._load(
+                validation.valid_data,
+                context,
+            ),
+        )
+
+        context.loaded_records = len(validation.valid_data)
+
+        context.tracker.complete(
+            run=run,
+            loaded=context.loaded_records,
+            duration=context.timer.total_time,
+        )
+
+        context.session.commit()
+
     def run(
         self,
         source: Path,
@@ -208,42 +254,12 @@ class ETLPipeline:
                     validation=validation,
                 )
 
-                # Create the ETL run before persisting rejected records.
-                run = self._save_pipeline_run(
-                    context=context,
+                self._persist(
+                    validation=validation,
                     source=source,
                     source_system=source_system,
-                    status="SUCCESS",
-                )
-
-                # Execute INSERT to obtain the generated ETL run ID.
-                context.session.flush()
-
-                # Associate rejected records with this execution.
-                self._save_rejected_records(
-                    validation=validation,
-                    source_system=source_system,
-                    etl_run_id=run.id,
                     context=context,
                 )
-
-                context.timer.measure(
-                    "Loading",
-                    lambda: self._load(
-                        validation.valid_data,
-                        context,
-                    ),
-                )
-
-                context.loaded_records = len(validation.valid_data)
-
-                context.tracker.complete(
-                    run=run,
-                    loaded=context.loaded_records,
-                    duration=context.timer.total_time,
-                )
-
-                context.session.commit()
 
                 logger.info(
                     "Pipeline completed successfully. Loaded %s records.",
