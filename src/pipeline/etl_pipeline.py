@@ -11,6 +11,7 @@ from src.load.run_repository import ETLRunRepository
 from src.logging.logger import logger
 from src.pipeline.context import PipelineContext
 from src.profiling.profiler import DataProfiler
+from src.profiling.report import DataQualityReport
 from src.transform.cleaners import DataCleaner
 from src.transform.standardizer import DataStandardizer
 from src.utils.json import row_to_json
@@ -52,6 +53,8 @@ class ETLPipeline:
             "Dataset Profile: %s",
             profile,
         )
+
+        return profile
 
     def _transform(
         self,
@@ -181,7 +184,7 @@ class ETLPipeline:
                 )
                 context.extracted_records = len(dataframe)
 
-                context.timer.measure(
+                profile = context.timer.measure(
                     "Profiling",
                     lambda: self._profile(dataframe),
                 )
@@ -197,6 +200,12 @@ class ETLPipeline:
                 validation = context.timer.measure(
                     "Validation",
                     lambda: self._validate(dataframe),
+                )
+
+                DataQualityReport.log(
+                    source_system=source_system,
+                    profile=profile,
+                    validation=validation,
                 )
 
                 # Create the ETL run before persisting rejected records.

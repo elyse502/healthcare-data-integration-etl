@@ -206,6 +206,7 @@ def test_pipeline_flushes_etl_run_before_saving_rejected_records(
     validation = SimpleNamespace(
         valid_data=dataframe,
         invalid_data=pd.DataFrame(),
+        report={},
         issues=[],
     )
 
@@ -280,6 +281,7 @@ def test_pipeline_rolls_back_rejections_when_loading_fails(monkeypatch):
     validation = SimpleNamespace(
         valid_data=dataframe,
         invalid_data=pd.DataFrame(),
+        report={},
         issues=[],
     )
 
@@ -380,3 +382,61 @@ def test_failed_pipeline_logs_execution_timing_summary(monkeypatch):
     assert "Extraction" in timing_calls[0].args[1]
     assert "2.500 s" in timing_calls[0].args[1]
     assert "Total" in timing_calls[0].args[1]
+
+
+def test_pipeline_logs_data_quality_report(monkeypatch):
+    primary_session = MagicMock()
+
+    session_context = MagicMock()
+    session_context.__enter__.return_value = primary_session
+
+    monkeypatch.setattr(
+        "src.pipeline.etl_pipeline.SessionLocal",
+        MagicMock(return_value=session_context),
+    )
+
+    pipeline = ETLPipeline()
+
+    dataframe = pd.DataFrame(
+        {"patient_id": ["P001"]},
+    )
+
+    profile = MagicMock()
+
+    validation = SimpleNamespace(
+        valid_data=dataframe,
+        invalid_data=pd.DataFrame(),
+        report={"missing_patient_id": 0},
+        issues=[],
+    )
+
+    pipeline._extract = MagicMock(return_value=dataframe)
+    pipeline._profile = MagicMock(return_value=profile)
+    pipeline._transform = MagicMock(return_value=dataframe)
+    pipeline._validate = MagicMock(return_value=validation)
+    pipeline._load = MagicMock()
+
+    etl_run = MagicMock()
+    etl_run.id = 73
+
+    pipeline._save_pipeline_run = MagicMock(return_value=etl_run)
+    pipeline._save_rejected_records = MagicMock()
+
+    report_mock = MagicMock()
+
+    monkeypatch.setattr(
+        "src.pipeline.etl_pipeline.DataQualityReport.log",
+        report_mock,
+    )
+
+    pipeline.run(
+        source=Path("patients.csv"),
+        source_system="hospital_a",
+        source_type="csv",
+    )
+
+    report_mock.assert_called_once_with(
+        source_system="hospital_a",
+        profile=profile,
+        validation=validation,
+    )
