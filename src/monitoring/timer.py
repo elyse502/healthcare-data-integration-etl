@@ -3,6 +3,7 @@ from time import perf_counter
 
 class StageTimer:
     """Measures execution time for ETL stages."""
+
     def __init__(self):
         self._timings: dict[str, float] = {}
 
@@ -20,18 +21,16 @@ class StageTimer:
 
         start = perf_counter()
 
-        result = operation()
-
-        elapsed = perf_counter() - start
-
-        self._timings[stage_name] = elapsed
-
-        return result
+        try:
+            return operation()
+        finally:
+            elapsed = perf_counter() - start
+            self._timings[stage_name] = elapsed
 
     @property
     def timings(self):
         return self._timings
-    
+
     def summary(self) -> str:
         """Return a formatted execution summary."""
         total = sum(self._timings.values())
@@ -44,9 +43,7 @@ class StageTimer:
         ]
 
         for stage, duration in self._timings.items():
-            lines.append(
-                f"{stage:<18}: {duration:.3f} s"
-            )
+            lines.append(f"{stage:<18}: {duration:.3f} s")
 
         lines.extend(
             [
@@ -58,7 +55,7 @@ class StageTimer:
         )
 
         return "\n".join(lines)
-    
+
     @property
     def total_time(self) -> float:
         return sum(self._timings.values())
