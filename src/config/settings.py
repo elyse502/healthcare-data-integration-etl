@@ -1,6 +1,7 @@
-from dataclasses import dataclass
-from dotenv import load_dotenv
 import os
+from dataclasses import dataclass
+
+from dotenv import load_dotenv
 
 load_dotenv()
 
@@ -12,6 +13,9 @@ class Settings:
     database_name: str
     database_user: str
     database_password: str
+    db_max_retries: int
+    db_retry_base_delay: float
+    db_retry_max_delay: float
 
 
 settings = Settings(
@@ -20,4 +24,7 @@ settings = Settings(
     database_name=os.getenv("DATABASE_NAME", "healthcare_dw"),
     database_user=os.getenv("DATABASE_USER", "postgres"),
     database_password=os.getenv("DATABASE_PASSWORD", ""),
+    db_max_retries=int(os.getenv("DB_MAX_RETRIES", 3)),
+    db_retry_base_delay=float(os.getenv("DB_RETRY_BASE_DELAY", 1.0)),
+    db_retry_max_delay=float(os.getenv("DB_RETRY_MAX_DELAY", 8.0)),
 )
