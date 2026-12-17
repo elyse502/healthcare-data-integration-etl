@@ -23345,6 +23345,580 @@ python -m pytest tests/test_etl_pipeline.py -v
 
 Share the output. We should preserve all eight existing pipeline tests before moving to retry integration.
 
+---
+
+<details>
+<summary>Next</summary>
+
+The persistence refactoring is committed and pushed.
+
+- Commit: `8a62ec6 refactor(pipeline): isolate database persistence transaction`
+- Branch: `feat/pipeline-reliability-observability`
+- Working tree: clean
+- Local and remote branches: synchronized
+
+Next, we’ll integrate retries around `_persist()`. Each attempt will receive a new SQLAlchemy session. The original ETL stages will run once.
+
+### **Sprint 31, Step 6.6: Integrate database retries**
+
+We need one more structural adjustment before adding the retry wrapper.
+
+Currently, `run()` opens a database session before extraction. If we keep this structure, the original session stays open while retry attempts create new sessions. We should avoid holding an unused connection throughout ETL processing.
+
+The target structure is:
+
+1. Create the shared execution context with its timer and tracker.
+2. Run extraction, profiling, transformation, and validation once.
+3. Call `execute_with_retry()` around database persistence.
+4. Open a fresh session inside each retry attempt.
+5. Roll back a failed attempt before retrying.
+6. After retries are exhausted, record the failure using a separate audit session.
+
+The timer and tracker will be shared across attempts. Each attempt will get a new `PipelineContext` with its own session and a fresh loaded-record count.
+
+### **Step 6.6.1: Check context usage**
+
+Before changing the session lifecycle, run:
+
+```
+Get-Content src/pipeline/context.py
+Get-Content src/database/retry.py
+```
+
+Then search for all `PipelineContext` constructions:
+
+```
+Get-ChildItem src,tests -Recurse -Filter *.py |
+    Select-String -Pattern "PipelineContext\("
+```
+
+Share the output.
+
+This will help us update the context safely without breaking other parts of the pipeline or its tests.
+
+---
+
+Good. `PipelineContext` is instantiated in only one place in the application. This gives us room to adjust session ownership without affecting other modules.
+
+One design decision: we should preserve the shared timer and tracker, but create a new context for each database attempt. The original context will no longer need a database session.
+
+### **Step 6.6.2: Make the session optional in PipelineContext**
+
+Open:
+
+```
+src/pipeline/context.py
+```
+
+Replace the existing class with:
+
+```
+from dataclasses import dataclass, fieldfrom sqlalchemy.orm import Sessionfrom src.monitoring.run_tracker import ETLRunTrackerfrom src.monitoring.timer import StageTimer@dataclassclass PipelineContext:    """Shared resources for one ETL execution."""    session: Session | None = None    timer: StageTimer = field(default_factory=StageTimer)    tracker: ETLRunTracker = field(default_factory=ETLRunTracker)    extracted_records: int = 0    loaded_records: int = 0
+```
+
+Why this change?
+
+- The main ETL execution context needs timing, tracking, and extraction metrics.
+- Database sessions belong to individual persistence attempts.
+- Optional sessions let us create the original context without opening a database connection.
+- Each retry gets a separate context with its own session.
+
+We will also add a guard in `_persist()` later so database operations never run without a session.
+
+### **Verify this change**
+
+Run:
+
+```
+python -m pytest tests/test_etl_pipeline.py -v
+python -m pytest tests/test_run_tracker.py tests/test_timer.py -v
+git diff --check
+```
+
+Share the results. Do not commit yet. We still need to integrate the retry lifecycle and update the affected tests.
+
+---
+
+All 13 focused tests pass. `git diff --check` is clean.
+
+The optional session change has not broken the existing tests. We can now move to the actual retry integration.
+
+### **Step 6.6.3: Update the persistence method**
+
+Open `src/pipeline/etl_pipeline.py`.
+
+First, add these imports:
+
+```
+from src.database.retry import execute_with_retry
+```
+
+Next, replace `_persist()` with this version:
+
+```
+    def _persist(        self,        validation,        source: Path,        source_system: str,        context: PipelineContext,    ) -> None:        """Persist one ETL execution in a single database transaction."""        if context.session is None:            raise RuntimeError(                "A database session is required for persistence."            )        run = self._save_pipeline_run(            context=context,            source=source,            source_system=source_system,            status="SUCCESS",        )        context.session.flush()        self._save_rejected_records(            validation=validation,            source_system=source_system,            etl_run_id=run.id,            context=context,        )        context.timer.measure(            "Loading",            lambda: self._load(                validation.valid_data,                context,            ),
+```
+
+This keeps the transaction logic unchanged while ensuring the session exists.
+
+Do not change `run()` yet. We will update its session lifecycle and retry wrapper together in the next step.
+
+After editing, run:
+
+```
+python -m pytest tests/test_etl_pipeline.py -v
+git diff --check
+```
+
+Share the output.
+
+---
+
+The eight pipeline tests still pass, and the diff check is clean.
+
+Now we need to change `run()` so the shared execution context no longer owns a long-lived database session. Each retry attempt will open and close its own session.
+
+### **Step 6.6.4: Add a fresh session for every persistence attempt**
+
+In `src/pipeline/etl_pipeline.py`, add this method immediately after `_persist()`:
+
+```
+    def _persist_attempt(        self,        validation,        source: Path,        source_system: str,        context: PipelineContext,    ) -> None:        """Execute persistence using a fresh database session."""        with SessionLocal() as session:            attempt_context = PipelineContext(                session=session,                timer=context.timer,                tracker=context.tracker,                extracted_records=context.extracted_records,            )            try:                self._persist(                    validation=validation,                    source=source,                    source_system=source_system,                    context=attempt_context,                )            except Exception:                try:                    session.rollback()                except Exception:                    logger.exception(                        "Database rollback failed after persistence error."                    )                raise            context.loaded_records = attempt_context.loaded_records
+```
+
+This method gives each attempt:
+
+- A fresh SQLAlchemy session.
+- The original execution timer.
+- The original run tracker and start time.
+- The original extracted-record count.
+- A fresh loaded-record count.
+
+It also attempts an explicit rollback before allowing the retry utility to handle the error. The session context manager closes the session afterward.
+
+### **Step 6.6.5: Replace&#x20;**`run()`
+
+Replace your existing `run()` method with:
+
+```
+    def run(        self,        source: Path,        source_system: str,        source_type: str,    ):        logger.info("=" * 60)        logger.info("Starting ETL Pipeline")        context = PipelineContext()        try:            dataframe = context.timer.measure(                "Extraction",                lambda: self._extract(                    source,                    source_type,                ),            )            context.extracted_records = len(dataframe)            profile = context.timer.measure(                "Profiling",                lambda: self._profile(dataframe),            )            dataframe = context.timer.measure(                "Transformation",                lambda: self._transform(                    dataframe,                    source_system,                ),            )            validation = context.timer.measure(                "Validation",
+```
+
+Notice the changes:
+
+1. Extraction and validation happen before any database session opens.
+2. `execute_with_retry()` wraps only `_persist_attempt()`.
+3. Every persistence attempt opens a new session.
+4. The failure audit uses another independent session.
+5. The original exception still propagates if the audit fails.
+
+One reliability concern to address during our tests: a connection failure during `commit()` leaves uncertainty about whether PostgreSQL committed the transaction. Retrying such an operation risks duplicate ETL audit or rejected-record entries. We need to examine and handle this commit-outcome scenario before declaring the retry implementation production-ready.
+
+### **Verify the implementation**
+
+Run:
+
+```
+python -m pytest tests/test_etl_pipeline.py -v
+```
+
+Some existing tests mock the old session lifecycle, so failures at this stage are possible. Share the complete output. We’ll update the tests to reflect the new lifecycle rather than weakening their assertions.
+
+---
+
+The failures are expected after changing session ownership. They expose two outdated test assumptions.
+
+Both tests still expect `run()` to open a primary database session before extraction. The new design opens sessions only when persistence starts. Extraction fails before any persistence session exists, so there is nothing to roll back.
+
+The failure audit still runs through its own session. We should update the tests to verify the new behaviour rather than restore the old session lifecycle.
+
+### **Step 6.6.6: Update the two failure-audit tests**
+
+Open:
+
+```
+tests/test_etl_pipeline.py
+```
+
+#### **1. Update&#x20;**`test_failed_pipeline_persists_failure_record`
+
+Replace the test with:
+
+```
+def test_failed_pipeline_persists_failure_record(monkeypatch):    audit_session = MagicMock()    audit_context = MagicMock()    audit_context.__enter__.return_value = audit_session    session_factory = MagicMock(return_value=audit_context)    monkeypatch.setattr(        "src.pipeline.etl_pipeline.SessionLocal",        session_factory,    )    pipeline = ETLPipeline()    pipeline._extract = MagicMock(        side_effect=RuntimeError("Extraction failed")    )    save_run = MagicMock()    monkeypatch.setattr(        pipeline,        "_save_pipeline_run",        save_run,    )    with pytest.raises(RuntimeError, match="Extraction failed"):        pipeline.run(            source=Path("patients.csv"),            source_system="hospital_a",            source_type="csv",        )    session_factory.assert_called_once_with()    audit_session.commit.assert_called_once()
+```
+
+#### **2. Update&#x20;**`test_original_error_survives_failure_record_error`
+
+Replace the test with:
+
+```
+def test_original_error_survives_failure_record_error(monkeypatch):    audit_session = MagicMock()    audit_context = MagicMock()    audit_context.__enter__.return_value = audit_session    session_factory = MagicMock(return_value=audit_context)    monkeypatch.setattr(        "src.pipeline.etl_pipeline.SessionLocal",        session_factory,    )    pipeline = ETLPipeline()    pipeline._extract = MagicMock(        side_effect=RuntimeError("Original extraction error")    )    monkeypatch.setattr(        pipeline,        "_save_pipeline_run",        MagicMock(side_effect=RuntimeError("Audit persistence error")),    )    with pytest.raises(        RuntimeError,        match="Original extraction error",    ):        pipeline.run(            source=Path("patients.csv"),            source_system="hospital_a",            source_type="csv",        )    session_factory.assert_called_once_with()
+```
+
+### **Verify**
+
+Run:
+
+```
+python -m pytest tests/test_etl_pipeline.py -v
+```
+
+Share the complete output.
+
+Next, we'll add dedicated tests for transient persistence failures, fresh sessions, rollback, and retry exhaustion. Those tests will verify the new behaviour directly.
+
+---
+
+Good. All 8 pipeline tests now pass.
+
+The session lifecycle refactor works with the updated failure-audit tests. Extraction failures no longer trigger a rollback on a session that was never opened. The failure audit still uses an independent session.
+
+Next, run the full test suite to check for regressions across the project.
+
+```
+python -m pytest -v
+```
+
+Share the complete summary, including the number of passed and failed tests. Do not commit yet. We still need to test the retry integration.
+
+Once the full suite passes, we’ll add focused tests for transient database failures, fresh sessions per retry, and retry exhaustion.
+
+---
+
+Excellent. The full suite passes: 65 tests, with no regressions.
+
+Before adding retry integration tests, we need to address one important transaction risk.
+
+### **Commit acknowledgement and retry safety**
+
+Your retry wrapper currently retries the entire persistence operation. Consider this sequence:
+
+1. PostgreSQL commits the transaction.
+2. The connection drops before the application receives confirmation.
+3. SQLAlchemy raises a connection error.
+4. The retry wrapper starts a new persistence attempt.
+
+The second attempt might create another ETL run and duplicate rejected-record history, even though the first transaction succeeded.
+
+We should handle this uncertain commit outcome before calling the retry implementation reliable.
+
+### **Next step: inspect the current implementation**
+
+Run these commands and share their output:
+
+```
+Get-Content src/pipeline/etl_pipeline.py
+Get-Content src/database/retry.py
+Get-Content src/database/models.py
+```
+
+I’ll use the current implementation to design a safe retry boundary, preserve transaction atomicity, and avoid duplicate audit records. We’ll keep the existing 65 passing tests as our regression baseline.
+
+---
+
+The three files confirm the risk. We should change the retry boundary before adding integration tests.
+
+Your current implementation has three important properties:
+
+- Each persistence attempt gets a fresh SQLAlchemy session.
+- All writes within an attempt share one transaction.
+- Extraction, profiling, transformation, and validation run only once.
+
+Those are good design decisions. We should preserve them.
+
+### **The commit ambiguity problem**
+
+The critical line is:
+
+```
+context.session.commit()
+```
+
+A connection error during `commit()` does not always tell us whether PostgreSQL committed the transaction.
+
+If PostgreSQL committed but the acknowledgement never reached Python, retrying the transaction creates a second ETL run and another set of rejected-record entries.
+
+### **Proposed correction**
+
+We'll introduce an explicit `CommitOutcomeUnknownError`.
+
+The revised behaviour will be:
+
+| Failure                          | Behaviour               |
+| -------------------------------- | ----------------------- |
+| Serialization failure (`40001`)  | Retry                   |
+| Deadlock (`40P01`)               | Retry                   |
+| Connection failure before commit | Retry                   |
+| Connection loss during commit    | Do not retry            |
+| Permanent database error         | Do not retry            |
+| Retry limit reached              | Record a failed ETL run |
+
+For an uncertain commit outcome, we'll log the uncertainty and skip the failed-run audit. Recording `FAILED` would be misleading because PostgreSQL might already contain a successful transaction.
+
+This conservative approach avoids duplicate persistence without requiring a database migration or an idempotency column.
+
+### **Step 6.6.7: Inspect existing test helpers**
+
+Before changing code, run:
+
+```
+Get-Content tests/test_database_retry.py
+Get-Content tests/test_etl_pipeline.py
+```
+
+Share both outputs.
+
+I'll use your existing test conventions to add coverage for:
+
+1. Identifying uncertain commit errors.
+2. Preventing retries after an uncertain commit.
+3. Preventing a misleading failure audit.
+4. Retrying confirmed transient failures with fresh sessions.
+5. Preserving the original extraction and validation results across retries.
+
+We will keep the existing 65 passing tests intact and verify each change before committing.
+
+---
+
+The test structure gives us a clean way to handle this without changing your database schema.
+
+We'll separate two decisions:
+
+1. Is a database error transient?
+2. Does a commit error leave the transaction outcome uncertain?
+
+These are different questions. A serialization failure (`40001`) is retryable because PostgreSQL reports a transaction failure. A lost connection during commit is different because we do not know whether the transaction committed.
+
+### **Step 6.6.7.1: Add commit-outcome classification**
+
+First, modify `src/database/retry.py`.
+
+Add this exception immediately below `T = TypeVar("T")`:
+
+```
+class CommitOutcomeUnknownError(RuntimeError):    """Raised when a database commit outcome cannot be confirmed."""
+```
+
+Then add this function immediately below `is_transient_database_error()`:
+
+```
+def is_commit_outcome_unknown(error: DBAPIError) -> bool:    """Identify database errors with an uncertain commit outcome."""    if error.connection_invalidated:        return True    original_error = error.orig    sqlstate = getattr(original_error, "pgcode", None)    if sqlstate is None:        sqlstate = getattr(original_error, "sqlstate", None)    if sqlstate is None:        return False    return sqlstate.startswith("08") or sqlstate in {        "57P01",        "57P02",        "57P03",    }
+```
+
+This classification treats connection failures and PostgreSQL shutdown errors as uncertain during commit. Known transaction-abort errors such as `40001` and `40P01` remain eligible for retry.
+
+### **Add unit tests**
+
+Open `tests/test_database_retry.py`.
+
+Add the following import:
+
+```
+from src.database.retry import (    CommitOutcomeUnknownError,    execute_with_retry,    is_commit_outcome_unknown,    is_transient_database_error,)
+```
+
+Add these tests at the bottom:
+
+```
+@pytest.mark.parametrize(    "sqlstate",    [        "08006",        "57P01",        "57P02",        "57P03",    ],)def test_identifies_uncertain_commit_outcomes(sqlstate):    error = make_database_error(sqlstate=sqlstate)    assert is_commit_outcome_unknown(error) is Truedef test_identifies_invalidated_connection_as_uncertain_commit():    error = make_database_error(        connection_invalidated=True,    )    assert is_commit_outcome_unknown(error) is True@pytest.mark.parametrize(    "sqlstate",    [        "40001",        "40P01",        "55P03",        "23505",    ],)def test_identifies_confirmed_transaction_errors(sqlstate):    error = make_database_error(sqlstate=sqlstate)    assert is_commit_outcome_unknown(error) is False
+```
+
+The `CommitOutcomeUnknownError` import will be used in the next implementation step. It is fine if your editor temporarily marks the import as unused.
+
+Run the focused tests:
+
+```
+python -m pytest tests/test_database_retry.py -v
+```
+
+Share the result before we proceed. We will then integrate this classification into `_persist()` and `run()`, ensuring uncertain commits never trigger another persistence attempt or a misleading failed-run audit.
+
+---
+
+Good. All 29 retry tests pass.
+
+The classification now distinguishes uncertain commit outcomes from confirmed transaction failures.
+
+### **Step 6.6.7.2: Protect the commit boundary**
+
+Now update `src/pipeline/etl_pipeline.py`.
+
+First, replace the retry import:
+
+```
+from src.database.retry import (    CommitOutcomeUnknownError,    execute_with_retry,    is_commit_outcome_unknown,)
+```
+
+Next, replace the final commit line inside `_persist()`:
+
+```
+context.session.commit()
+```
+
+with:
+
+```
+try:    context.session.commit()except DBAPIError as error:    if is_commit_outcome_unknown(error):        raise CommitOutcomeUnknownError(            "The database connection failed during commit. "            "The transaction outcome is unknown. "            "Automatic retry has been stopped."        ) from error    raise
+```
+
+Add this import at the top:
+
+```
+from sqlalchemy.exc import DBAPIError
+```
+
+The custom exception is not a `DBAPIError`, so `execute_with_retry()` will not retry it.
+
+Finally, update the `except` block in `run()`.
+
+Immediately after:
+
+```
+except Exception as error:
+```
+
+add:
+
+```
+if isinstance(error, CommitOutcomeUnknownError):    logger.critical(        "ETL persistence outcome is unknown for source %s. "        "Skipping failure audit to avoid recording a potentially "        "successful transaction as failed.",        source_system,    )    raise
+```
+
+Keep the existing failure-audit logic below this condition.
+
+### **Why this matters**
+
+- Confirmed transient failures still receive retries.
+- Uncertain commits stop immediately.
+- The application does not create another ETL run after an uncertain commit.
+- The application does not record a potentially successful transaction as failed.
+
+Now run:
+
+```
+python -m pytest tests/test_etl_pipeline.py tests/test_database_retry.py -v
+```
+
+Share the output. Next, we'll add regression tests proving the pipeline stops retries and skips failure auditing when a commit outcome is unknown.
+
+---
+
+Good. All 37 focused tests pass after the commit-boundary change.
+
+Now we need regression tests for the new behaviour. The existing tests do not yet prove that uncertain commits skip retries and failure auditing.
+
+### **Step 6.6.7.3: Add pipeline regression tests**
+
+Open `tests/test_etl_pipeline.py`.
+
+Add these imports:
+
+```
+from sqlalchemy.exc import DBAPIErrorfrom src.database.retry import CommitOutcomeUnknownError
+```
+
+Add this helper near the top of the file, below the imports:
+
+```
+def make_database_error(sqlstate="08006", connection_invalidated=False):    original_error = Exception("Database operation failed")    if sqlstate:        original_error.pgcode = sqlstate    return DBAPIError(        statement="COMMIT",        params={},        orig=original_error,        connection_invalidated=connection_invalidated,    )
+```
+
+Add the following test at the bottom:
+
+```
+def test_uncertain_commit_stops_retry_and_skips_failure_audit(monkeypatch):    primary_session = MagicMock()    audit_session = MagicMock()    primary_context = MagicMock()    primary_context.__enter__.return_value = primary_session    audit_context = MagicMock()    audit_context.__enter__.return_value = audit_session    session_factory = MagicMock(return_value=primary_context)    monkeypatch.setattr(        "src.pipeline.etl_pipeline.SessionLocal",        session_factory,    )    pipeline = ETLPipeline()    dataframe = pd.DataFrame({"patient_id": ["P001"]})    validation = SimpleNamespace(        valid_data=dataframe,        invalid_data=pd.DataFrame(),        report={},        issues=[],    )    pipeline._extract = MagicMock(return_value=dataframe)    pipeline._profile = MagicMock()    pipeline._transform = MagicMock(return_value=dataframe)    pipeline._validate = MagicMock(return_value=validation)    pipeline._load = MagicMock()    etl_run = MagicMock()    etl_run.id = 73
+```
+
+One correction to the test setup: the pipeline should use a separate session only for failure auditing. Since uncertain commits skip failure auditing, the session factory should be called once. The test above checks this.
+
+Run:
+
+```
+python -m pytest tests/test_etl_pipeline.py -v
+```
+
+Share the output. If the test passes, we'll add the complementary test proving a confirmed transient error triggers a fresh persistence attempt.
+
+---
+
+Excellent. The new regression test passes.
+
+We have verified three important behaviours:
+
+- The pipeline stops after an uncertain commit.
+- It does not open a second persistence session.
+- It skips the failed-run audit to avoid a misleading status.
+
+### **Step 6.6.7.4: Test retries with a fresh session**
+
+Now add a complementary test to `tests/test_etl_pipeline.py`.
+
+Append:
+
+```
+def test_transient_commit_failure_retries_with_fresh_session(monkeypatch):    first_session = MagicMock()    second_session = MagicMock()    first_context = MagicMock()    first_context.__enter__.return_value = first_session    second_context = MagicMock()    second_context.__enter__.return_value = second_session    session_factory = MagicMock(        side_effect=[first_context, second_context],    )    monkeypatch.setattr(        "src.pipeline.etl_pipeline.SessionLocal",        session_factory,    )    monkeypatch.setattr(        "src.database.retry.time.sleep",        MagicMock(),    )    pipeline = ETLPipeline()    dataframe = pd.DataFrame({"patient_id": ["P001"]})    validation = SimpleNamespace(        valid_data=dataframe,        invalid_data=pd.DataFrame(),        report={},        issues=[],    )    pipeline._extract = MagicMock(return_value=dataframe)
+```
+
+This test simulates a PostgreSQL serialization failure during commit. PostgreSQL reports `40001`, so the application retries the transaction using a fresh session.
+
+Run:
+
+```
+python -m pytest tests/test_etl_pipeline.py -v
+```
+
+Share the output. We should see 10 passing tests.
+
+---
+
+The new retry integration test passes. The pipeline now retries a confirmed transient commit failure with a fresh database session. Extraction, profiling, transformation, and validation run only once.
+
+The uncertain-commit test also passes. It confirms the pipeline stops automatic retries and skips failure auditing when the commit outcome is unknown.
+
+Next, we need to verify retry exhaustion. After all permitted attempts fail, the pipeline should record one failed ETL run.
+
+Before adding the test, please share these two sections so I match the test to your current implementation.
+
+1\. From `src/pipeline/etl_pipeline.py`:
+
+```
+Get-Content src/pipeline/etl_pipeline.py
+```
+
+2\. The imports and existing test helpers from `tests/test_etl_pipeline.py`:
+
+```
+Get-Content tests/test_etl_pipeline.py -TotalCount 100
+```
+
+I’ll use the actual failure-audit flow to write the retry-exhaustion test. We’ll verify two failed persistence attempts, fresh sessions, one failure audit, and no repeated extraction or validation.
+
+---
+
+Your implementation supports a focused retry-exhaustion test.
+
+We will configure one retry, giving the pipeline two persistence attempts. Both attempts will fail with PostgreSQL SQLSTATE `40001`, which represents a serialization failure. The pipeline should then open a third session to save one `FAILED` audit record.
+
+### **Step 1. Add the test**
+
+Open `tests/test_etl_pipeline.py` and append:
+
+```
+def test_retry_exhaustion_persists_failure_record(monkeypatch):    first_session = MagicMock()    second_session = MagicMock()    audit_session = MagicMock()    contexts = []    for session in (        first_session,        second_session,        audit_session,    ):        context = MagicMock()        context.__enter__.return_value = session        contexts.append(context)    session_factory = MagicMock(side_effect=contexts)    monkeypatch.setattr(        "src.pipeline.etl_pipeline.SessionLocal",        session_factory,    )    monkeypatch.setattr(        "src.database.retry.settings",        SimpleNamespace(            db_max_retries=1,            db_retry_base_delay=0,            db_retry_max_delay=0,        ),    )    monkeypatch.setattr(        "src.database.retry.time.sleep",        MagicMock(),    )    pipeline = ETLPipeline()    dataframe = pd.DataFrame({"patient_id": ["P001"]})    validation = SimpleNamespace(        valid_data=dataframe,        invalid_data=pd.DataFrame(),        report={},        issues=[],    )    pipeline._extract = MagicMock(return_value=dataframe)    pipeline._profile = MagicMock()    pipeline._transform = MagicMock(return_value=dataframe)    pipeline._validate = MagicMock(return_value=validation)    pipeline._load = MagicMock()    etl_run = MagicMock()    etl_run.id = 74    save_run = MagicMock(return_value=etl_run)    pipeline._save_pipeline_run = save_run    pipeline._save_rejected_records = MagicMock()
+```
+
+### **Step 2. Run the focused tests**
+
+```
+python -m pytest tests/test_etl_pipeline.py -v
+```
+
+Expected result: 11 tests pass.
+
+Send me the output. We will inspect any failure before proceeding to the full test suite.
+
+</details>
+
 </details>
 
 </details>
