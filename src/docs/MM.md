@@ -21342,6 +21342,47 @@ We will improve `StageTimer` so failed stages also record their execution durati
 
 First, create the branch and share the verification output. Then we'll begin implementation step by step.
 
-<details>
+---
+
+Excellent. We have confirmed two things:
+
+1. There is no dedicated test module for `StageTimer`.
+2. The search found no references to `StageTimer` or its methods in the current `src` and `tests` files.
+
+This gives us a clean opportunity to test the timer independently before integrating further improvements.
+
+### **Step 1.2: Create dedicated timer tests**
+
+Create a new file:
+
+`tests/test_timer.py`
+
+Add the following tests:
+
+```
+import pytestfrom src.monitoring.timer import StageTimerdef test_measure_records_successful_operation_duration(monkeypatch):    timer = StageTimer()    timestamps = iter([10.0, 12.5])    monkeypatch.setattr(        "src.monitoring.timer.perf_counter",        lambda: next(timestamps),    )    result = timer.measure("extraction", lambda: "data")    assert result == "data"    assert timer.timings["extraction"] == 2.5    assert timer.total_time == 2.5def test_measure_records_duration_when_operation_fails(monkeypatch):    timer = StageTimer()    timestamps = iter([10.0, 12.0])    monkeypatch.setattr(        "src.monitoring.timer.perf_counter",        lambda: next(timestamps),    )    def failing_operation():        raise ValueError("Extraction failed")    with pytest.raises(ValueError, match="Extraction failed"):        timer.measure("extraction", failing_operation)
+```
+
+### **Why these tests matter**
+
+- Test 1 protects the existing successful execution behaviour.
+- Test 2 verifies timing survives an exception.
+- Test 3 verifies failed-stage timing appears in the execution summary.
+
+We mock `perf_counter()` so tests use predictable durations rather than depending on machine speed.
+
+### **Step 1.3: Run the tests**
+
+Run:
+
+```
+python -m pytest tests/test_timer.py -v
+```
+
+At this point, the second and third tests should fail because the current implementation does not record timing after an exception.
+
+Share the output. We will confirm the failure before modifying `timer.py`.
+
+</details>
 
 <br/><hr/><br/>
