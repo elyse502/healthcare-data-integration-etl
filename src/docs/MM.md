@@ -21500,6 +21500,219 @@ This matters because failure duration helps distinguish between stages that fail
 
 After confirming the commit, we'll move to the next Sprint 31 task.
 
+---
+
+Excellent. Step 1 is committed and pushed successfully.
+
+Step 1 complete
+
+Commit: `7ec53b2 fix(monitoring): record execution time for failed stages`
+
+Your Git status confirms:
+
+- Working tree clean.
+- Local branch synchronized with GitHub.
+- Both `timer.py` and `test_timer.py` included in the commit.
+
+We now have 33 passing tests.
+
+Now we move to Step 2: Integrating execution timing into the ETL pipeline.
+
+There is one important point from our earlier inspection. The search found no references to `StageTimer` in `src` or `tests`.
+
+Our first improvement works and has dedicated tests, but the pipeline does not yet use the timer. We should address this so the improvement has practical value.
+
+### **Step 2.1: Inspect the integration points**
+
+Please run:
+
+```
+$files = @(
+    "src/pipeline/etl_pipeline.py",
+    "src/pipeline/orchestrator.py",
+    "src/pipeline/context.py",
+    "src/logging/logger.py",
+    "tests/test_etl_pipeline.py",
+    "tests/test_orchestrator.py"
+)
+
+foreach ($file in $files) {
+    Write-Output "`n========== $file =========="
+    Get-Content $file
+}
+```
+
+Share the complete output.
+
+We will examine how the pipeline currently measures execution duration, reports failures, and logs stage information.
+
+Then we will decide where `StageTimer` belongs without duplicating existing timing or disrupting ETL run tracking.
+
+As before, one implementation step, automated tests, full verification, and a detailed Conventional Commit before moving forward.
+
+---
+
+I've reviewed the supplied source files and tests. We have an important finding.
+
+### **Step 2 review: Timing is already integrated**
+
+Your `ETLPipeline` already uses `StageTimer` through `PipelineContext`.
+
+The following stages are timed:
+
+1. Extraction
+2. Profiling
+3. Transformation
+4. Validation
+5. Loading
+
+For example:
+
+```
+dataframe = context.timer.measure(    "Extraction",    lambda: self._extract(source, source_type),)
+```
+
+The pipeline also stores the total measured duration in its `ETLRun` record and prints the timing summary after successful execution.
+
+My earlier conclusion that the timer was not integrated was incorrect. The search command returned no matches because the earlier search occurred before the integration code was available in the inspected output. We should work from the current implementation.
+
+### **Existing reliability strengths**
+
+| Component        | Current behaviour                                      |
+| ---------------- | ------------------------------------------------------ |
+| PipelineContext  | Creates a separate timer per execution.                |
+| ETLPipeline      | Measures five processing stages.                       |
+| Failure handling | Rolls back the primary transaction.                    |
+| Failure auditing | Uses an independent database session.                  |
+| Orchestrator     | Continues processing after individual source failures. |
+| ETLRun           | Stores total execution duration.                       |
+
+There is no need to redesign these components.
+
+### **Step 2: Improve failure-path observability**
+
+One gap remains.
+
+Your successful pipeline logs the timing summary:
+
+```
+logger.info("\n%s", context.timer.summary())
+```
+
+But the exception handler does not.
+
+Now that `StageTimer` records failed-stage durations, we should expose those measurements in failure logs too.
+
+This gives you useful information when an extraction, transformation, validation, or loading operation fails.
+
+### **Step 2.1: Add a regression test**
+
+Open:
+
+`tests/test_etl_pipeline.py`
+
+Add this test at the end:
+
+```
+def test_failed_pipeline_logs_execution_timing_summary(monkeypatch):    primary_session = MagicMock()    audit_session = MagicMock()    primary_context = MagicMock()    primary_context.__enter__.return_value = primary_session    audit_context = MagicMock()    audit_context.__enter__.return_value = audit_session    session_factory = MagicMock(        side_effect=[primary_context, audit_context]    )    monkeypatch.setattr(        "src.pipeline.etl_pipeline.SessionLocal",        session_factory,    )    timestamps = iter([10.0, 12.5])    monkeypatch.setattr(        "src.monitoring.timer.perf_counter",        lambda: next(timestamps),    )    logger_mock = MagicMock()    monkeypatch.setattr(        "src.pipeline.etl_pipeline.logger",        logger_mock,    )    pipeline = ETLPipeline()    pipeline._extract = MagicMock(        side_effect=RuntimeError("Extraction failed")    )    with pytest.raises(RuntimeError, match="Extraction failed"):        pipeline.run(            source=Path("patients.csv"),            source_system="hospital_a",            source_type="csv",        )    timing_calls = [        call_args        for call_args in logger_mock.info.call_args_list        if call_args.args and call_args.args[0] == "\n%s"    ]    assert len(timing_calls) == 1    assert "Extraction" in timing_calls[0].args[1]    assert "2.500 s" in timing_calls[0].args[1]    assert "Total" in timing_calls[0].args[1]
+```
+
+### **Step 2.2: Confirm the test fails first**
+
+Run:
+
+```
+python -m pytest tests/test_etl_pipeline.py::test_failed_pipeline_logs_execution_timing_summary -v
+```
+
+Expected result: the test fails because the exception handler currently does not log the timing summary.
+
+Share the output. Then we'll make the smallest possible production-code change in `src/pipeline/etl_pipeline.py`.
+
+We'll keep the original exception handling and independent failure-audit transaction intact.
+
+---
+
+The test failed for the expected reason. The pipeline re-raises the extraction error, but the exception handler does not log the timing summary.
+
+Your regression test is working as intended. It also confirms the failure occurs before the proposed implementation change.
+
+## **Step 2.1: Log timing summaries on failure**
+
+Open `src/pipeline/etl_pipeline.py`.
+
+Find the exception handler inside `ETLPipeline.run()`:
+
+```
+except Exception as error:    context.session.rollback()    logger.exception("Pipeline execution failed")    try:        ...
+```
+
+Add one logging statement immediately after `logger.exception()`:
+
+```
+except Exception as error:    context.session.rollback()    logger.exception("Pipeline execution failed")    logger.info("\n%s", context.timer.summary())    try:        ...
+```
+
+This placement matters:
+
+- `StageTimer.measure()` records the failed stage duration in its `finally` block.
+- The exception handler runs after the timer records the duration.
+- The summary gets logged before the separate failure-audit operation.
+- The original exception still propagates unchanged.
+
+Save the file, then run the focused test:
+
+```
+python -m pytest tests/test_etl_pipeline.py::test_failed_pipeline_logs_execution_timing_summary -v
+```
+
+Expected result:
+
+```
+1 passed
+```
+
+Share the output. Once the focused test passes, we will run the complete pipeline test module and then the full test suite before preparing the commit.
+
+---
+
+Focused test passed
+
+The failure-path timing log now works. The test confirms the pipeline logs the failed extraction stage, its 2.5-second duration, and the total execution time.
+
+Next, verify the existing pipeline tests to check for regressions.
+
+Run:
+
+```
+python -m pytest tests/test_etl_pipeline.py -v
+```
+
+Please share the complete output. We will address any failures before running the full test suite.
+
+---
+
+7/7 pipeline tests passed
+
+All existing pipeline tests pass alongside the new regression test. This confirms the change preserves:
+
+- Failure-record persistence.
+- Independent failure auditing.
+- Original exception propagation.
+- Rejected-record transaction handling.
+- ETL run relationships.
+- Failed-stage timing logs.
+
+## **Next: Run the full test suite**
+
+From the project root, execute:
+
+```
+python -m pytest -v
+```
+
+Share the complete result. If all tests pass, we will inspect the final diff, update `src/docs/MM.md`, and prepare the Conventional Commit for Step 2.
+
 </details>
 
 </details>
