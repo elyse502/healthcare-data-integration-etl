@@ -22209,6 +22209,500 @@ Expected result:
 
 Share the output. We will then run the full test suite before committing this test-coverage step.
 
+---
+
+Push verified
+
+Your branch is now synchronized with origin:
+
+```
+feat/pipeline-reliability-observability
+```
+
+The working tree is clean.
+
+### **Sprint 31 progress**
+
+| Step | Work                                          | Status               |
+| ---- | --------------------------------------------- | -------------------- |
+| 1    | Record failed-stage execution time            | Committed            |
+| 2    | Log timing summaries after failures           | Committed            |
+| 3    | Aggregate multi-source execution summary      | Committed            |
+| 4    | Add DataProfiler test coverage                | Committed and pushed |
+| 5    | Implement consolidated data quality reporting | Next                 |
+
+### **Step 5: Understand the reporting design**
+
+Before changing code, let's establish the metrics and their sources.
+
+| Metric                     | Source                               |
+| -------------------------- | ------------------------------------ |
+| Extracted rows             | `DatasetProfile.rows`                |
+| Number of columns          | `DatasetProfile.columns`             |
+| Missing values per column  | `DatasetProfile.missing_values`      |
+| Duplicate rows             | `DatasetProfile.duplicate_rows`      |
+| Valid records              | `len(ValidationResult.valid_data)`   |
+| Rejected records           | `len(ValidationResult.invalid_data)` |
+| Validation issues per rule | `ValidationResult.report`            |
+
+One important distinction: validation issue counts and rejected record counts are different. A single record might fail multiple validation rules.
+
+I propose a dedicated `DataQualityReport` class in:
+
+```
+src/profiling/report.py
+```
+
+The ETL pipeline will pass the profiling and validation results to this class. This keeps reporting separate from extraction, transformation, and validation logic.
+
+### **First, inspect the current pipeline**
+
+Please share the current contents of:
+
+```
+Get-Content src/pipeline/etl_pipeline.py
+Get-Content src/profiling/profiler.py
+Get-Content src/validate/result.py
+Get-Content src/validate/report.py
+```
+
+We will use your current implementation to design the reporting interface and write regression tests before changing production code.
+
+---
+
+<details>
+<summary>Next</summary>
+
+The current implementation gives us a clean place to add data quality reporting without changing the existing validation rules or database schema.
+
+I recommend keeping the responsibilities separate:
+
+- `DataProfiler` measures the extracted dataset.
+- `DataValidator` identifies invalid records and validation issues.
+- `DataQualityReport` combines both results into one readable report.
+- `ETLPipeline` coordinates the process.
+
+One important detail in your pipeline: profiling happens before transformation, while validation happens after transformation. We should preserve this distinction in the report.
+
+The report will show:
+
+| Metric            | Meaning                                      |
+| ----------------- | -------------------------------------------- |
+| Source system     | Hospital or data source being processed      |
+| Extracted records | Rows received from extraction                |
+| Columns           | Number of extracted columns                  |
+| Missing values    | Missing values grouped by column             |
+| Duplicate rows    | Exact duplicate rows in extracted data       |
+| Valid records     | Records passing validation                   |
+| Rejected records  | Records failing at least one validation rule |
+| Validation issues | Failures grouped by validation rule          |
+
+Validation issues and rejected records will have separate totals because one record might fail several rules.
+
+### **Step 5.1: Write tests for DataQualityReport**
+
+We will start with the reporting class in isolation. No production code changes yet.
+
+Create:
+
+```
+tests/test_data_quality_report.py
+```
+
+Add the following tests:
+
+```
+import loggingfrom unittest.mock import patchimport pandas as pdfrom src.profiling.profiler import DataProfilerfrom src.validate.result import ValidationResultfrom src.profiling.report import DataQualityReportdef test_report_logs_dataset_and_validation_metrics():    dataframe = pd.DataFrame(        {            "patient_id": ["P001", "P002", None, "P004"],            "gender": ["M", "F", "M", "M"],        }    )    profile = DataProfiler().profile(dataframe)    validation = ValidationResult(        valid_data=dataframe.iloc[[0, 1]].copy(),        invalid_data=dataframe.iloc[[2, 3]].copy(),        report={            "missing_patient_id": 1,            "invalid_gender": 1,        },        issues=[],    )    with patch("src.profiling.report.logger.info") as mock_info:        DataQualityReport.log(            source_system="hospital_a",            profile=profile,            validation=validation,        )    logged_messages = [        " ".join(str(argument) for argument in call.args)        for call in mock_info.call_args_list    ]    report_text = "\n".join(logged_messages)    assert "DATA QUALITY REPORT" in report_text    assert "hospital_a" in report_text    assert "Extracted records" in report_text    assert "4" in report_text    assert "Missing values" in report_text    assert "patient_id" in report_text    assert "Duplicate rows" in report_text    assert "Valid records" in report_text    assert "Rejected records" in report_text    assert "Validation issues" in report_text    assert "missing_patient_id" in report_text    assert "invalid_gender" in report_textdef test_report_distinguishes_rejected_records_from_validation_issues():    dataframe = pd.DataFrame(        {
+```
+
+The first test checks whether the report includes the required metrics. The second protects the distinction between rejected records and total validation failures.
+
+Note: `logging` is not needed in this test file. Remove the `import logging` line if your editor flags it as unused.
+
+### **Run the tests**
+
+```
+python -m pytest tests/test_data_quality_report.py -v
+```
+
+The tests should fail initially because `src/profiling/report.py` does not exist. This is the expected test-first result.
+
+Share the output. We will then review the test design before implementing the reporting class.
+
+---
+
+This error is expected at this stage. It does not indicate a problem with the test logic.
+
+The traceback shows:
+
+```
+ModuleNotFoundError: No module named 'src.profiling.report'
+```
+
+Your test imports `DataQualityReport` from `src.profiling.report`, but the production module does not exist yet.
+
+This is the expected red phase of test-driven development. We write the tests first, confirm they fail, then implement the functionality.
+
+### **What we have confirmed**
+
+- Pytest found `tests/test_data_quality_report.py`.
+- Test collection started.
+- Import failed because `src/profiling/report.py` has not been created.
+- No production code has changed yet.
+
+### **Next step: Review the test file**
+
+Before implementing the report, share its contents:
+
+```
+Get-Content tests/test_data_quality_report.py
+```
+
+I want to verify the expected report structure, metrics, and logging behaviour before we create `src/profiling/report.py`.
+
+We will keep the implementation separate from `DataProfiler` and preserve the existing `ValidationReport` behaviour.
+
+---
+
+The tests define a good reporting boundary. `DataQualityReport` will receive three inputs:
+
+- `source_system`, to identify the hospital.
+- `DatasetProfile`, to report extraction-time data characteristics.
+- `ValidationResult`, to report validation outcomes.
+
+The report will distinguish two important measurements:
+
+- Rejected records: number of rows in `validation.invalid_data`.
+- Validation issues: total number of rule failures in `validation.report`.
+
+For example, two rejected records with three validation failures should appear as two rejected records and three validation issues.
+
+One detail in the current tests: they check whether metric names and values appear in the log output. They do not yet verify exact formatting. We will preserve that flexibility.
+
+### **Step 1: Create&#x20;**`src/profiling/report.py`
+
+Create a new file:
+
+```
+src/profiling/report.py
+```
+
+Add the following implementation:
+
+```
+from src.logging.logger import loggerfrom src.profiling.profiler import DatasetProfilefrom src.validate.result import ValidationResultclass DataQualityReport:    """Logs consolidated dataset profiling and validation metrics."""    @staticmethod    def log(        source_system: str,        profile: DatasetProfile,        validation: ValidationResult,    ) -> None:        validation_issues = sum(validation.report.values())        report_lines = [            "=" * 60,            "DATA QUALITY REPORT",            "=" * 60,            f"Source system       : {source_system}",            f"Extracted records   : {profile.rows}",            f"Number of columns   : {profile.columns}",            "",            "Missing values:",        ]        for column, count in profile.missing_values.items():            report_lines.append(f"  {column}: {count}")        report_lines.extend(            [                f"Duplicate rows      : {profile.duplicate_rows}",                f"Valid records       : {len(validation.valid_data)}",                f"Rejected records    : {len(validation.invalid_data)}",                f"Validation issues   : {validation_issues}",                "",                "Validation issues by rule:",            ]        )        for rule, count in validation.report.items():            report_lines.append(f"  {rule}: {count}")        report_lines.append("=" * 60)        for line in report_lines:            logger.info("%s", line)
+```
+
+### **Understanding the implementation**
+
+1. `validation_issues` sums all rule failure counts. One record failing two rules contributes two issues.
+2. `profile.missing_values` provides missing-value counts for each column.
+3. `len(validation.invalid_data)` gives the number of rejected rows.
+4. `len(validation.valid_data)` gives the number of valid rows.
+5. The report logs each line separately. This keeps the output readable and makes individual metrics easy to find.
+
+### **Step 2: Run the focused tests**
+
+Save the new file, then run:
+
+```
+python -m pytest tests/test_data_quality_report.py -v
+```
+
+Share the complete output.
+
+We will verify both tests before integrating the report into `ETLPipeline`. Do not modify `etl_pipeline.py` yet.
+
+---
+
+Both focused tests pass. The new `DataQualityReport` implementation meets the current test expectations.
+
+2 tests passed
+
+We have verified:
+
+- Source identification.
+- Extracted record count.
+- Missing values by column.
+- Duplicate row count.
+- Valid and rejected record counts.
+- Validation issue totals and per-rule counts.
+- Separate counting of rejected records and validation issues.
+
+Next, we need to connect the report to the ETL pipeline. We should do this with a regression test first.
+
+### **Step 2: Prepare pipeline integration**
+
+Currently, `_profile()` logs the profile but returns nothing. We need it to return `DatasetProfile` so `run()` can pass the result to `DataQualityReport`.
+
+The intended flow:
+
+```
+Extraction
+    |
+Profiling, retain DatasetProfile
+    |
+Transformation
+    |
+Validation, retain ValidationResult
+    |
+DataQualityReport
+    |
+Save rejected records and load valid records
+```
+
+We will preserve the existing validation report and ETL database behaviour.
+
+Before writing the regression test, please share the existing pipeline tests:
+
+```
+Get-Content tests/test_etl_pipeline.py
+```
+
+I want to follow your current mocking and test conventions rather than introduce a different testing pattern.
+
+---
+
+The existing tests use `MagicMock` effectively for pipeline dependencies. We will follow the same pattern.
+
+### **Step 3: Add a pipeline integration regression test**
+
+Open:
+
+```
+tests/test_etl_pipeline.py
+```
+
+Add the following imports:
+
+```
+from src.profiling.profiler import DataProfiler
+```
+
+Actually, for this integration test, we do not need to import `DataProfiler`. We will use a mock profile object.
+
+Add this test at the end of the file:
+
+```
+def test_pipeline_logs_data_quality_report(monkeypatch):    primary_session = MagicMock()    session_context = MagicMock()    session_context.__enter__.return_value = primary_session    monkeypatch.setattr(        "src.pipeline.etl_pipeline.SessionLocal",        MagicMock(return_value=session_context),    )    pipeline = ETLPipeline()    dataframe = pd.DataFrame(        {"patient_id": ["P001"]},    )    profile = MagicMock()    validation = SimpleNamespace(        valid_data=dataframe,        invalid_data=pd.DataFrame(),        report={"missing_patient_id": 0},        issues=[],    )    pipeline._extract = MagicMock(return_value=dataframe)    pipeline._profile = MagicMock(return_value=profile)    pipeline._transform = MagicMock(return_value=dataframe)    pipeline._validate = MagicMock(return_value=validation)    pipeline._load = MagicMock()    etl_run = MagicMock()    etl_run.id = 73
+```
+
+This test verifies the full integration contract:
+
+- The pipeline retains the profile returned by `_profile()`.
+- The pipeline retains the validation result.
+- The report receives the correct source system.
+- The report receives the exact profile and validation objects.
+
+### **Step 4: Run the regression test**
+
+```
+python -m pytest tests/test_etl_pipeline.py::test_pipeline_logs_data_quality_report -v
+```
+
+Expected result: the test fails because `DataQualityReport` has not yet been imported or integrated into `ETLPipeline`.
+
+Share the output. We will then implement the smallest production-code change needed to pass the test.
+
+---
+
+Good. The regression test fails because `ETLPipeline` does not yet expose `DataQualityReport`.
+
+This confirms the integration test reaches the expected missing dependency. We will now make two small production changes.
+
+### **Step 4: Integrate the report into&#x20;**`ETLPipeline`
+
+Open:
+
+```
+src/pipeline/etl_pipeline.py
+```
+
+Change 1. Add this import alongside the other profiling imports:
+
+```
+from src.profiling.report import DataQualityReport
+```
+
+Change 2. Modify `_profile()` to return the generated profile.
+
+Replace:
+
+```
+def _profile(self, dataframe):    """Generate dataset profile."""    profile = self.profiler.profile(dataframe)    logger.info(        "Dataset Profile: %s",        profile,    )
+```
+
+With:
+
+```
+def _profile(self, dataframe):    """Generate dataset profile."""    profile = self.profiler.profile(dataframe)    logger.info(        "Dataset Profile: %s",        profile,    )    return profile
+```
+
+Why return the profile?
+
+Previously, `_profile()` generated and logged the profile, then discarded the result. Returning it allows the pipeline to reuse the same profiling data without profiling the DataFrame twice.
+
+Change 3. Find this section inside `run()`:
+
+```
+context.timer.measure(    "Profiling",    lambda: self._profile(dataframe),)
+```
+
+Replace it with:
+
+```
+profile = context.timer.measure(    "Profiling",    lambda: self._profile(dataframe),)
+```
+
+The pipeline now retains the profile.
+
+Change 4. Immediately after the validation section:
+
+```
+validation = context.timer.measure(    "Validation",    lambda: self._validate(dataframe),)
+```
+
+Add:
+
+```
+DataQualityReport.log(    source_system=source_system,    profile=profile,    validation=validation,)
+```
+
+The report now runs after validation and before database persistence.
+
+### **Step 5: Run the focused integration test**
+
+Save the file and run:
+
+```
+python -m pytest tests/test_etl_pipeline.py::test_pipeline_logs_data_quality_report -v
+```
+
+Share the output.
+
+Do not commit yet. We still need to test the existing pipeline behaviour and run the full suite.
+
+---
+
+The pipeline integration test now passes.
+
+1 test passed
+
+This confirms the pipeline:
+
+- Captures the profile returned by `_profile()`.
+- Retains the validation result.
+- Sends both results and the source identifier to `DataQualityReport`.
+- Calls the report after validation.
+
+The report integration is working in the isolated test. Next, we need to check for regressions in the existing pipeline tests.
+
+### **Step 6: Run all pipeline tests**
+
+Execute:
+
+```
+python -m pytest tests/test_etl_pipeline.py tests/test_data_quality_report.py -v
+```
+
+This checks:
+
+- Data quality report generation.
+- Successful pipeline execution.
+- Failure auditing and rollback.
+- Rejected-record persistence.
+- ETL run flushing before rejection persistence.
+- Execution timing logs.
+
+Share the complete output. If all tests pass, we will run the full test suite.
+
+---
+
+The two failures reveal an important test-fixture issue, not a defect in the report implementation.
+
+Both existing tests create simplified validation objects using `SimpleNamespace`. Those objects contain:
+
+```
+valid_datainvalid_dataissues
+```
+
+The new report also expects:
+
+```
+validation.report
+```
+
+A real `ValidationResult` always contains this field. The test fixtures need to reflect the updated interface.
+
+### **Step 7: Update the two test fixtures**
+
+Open:
+
+```
+tests/test_etl_pipeline.py
+```
+
+Find `test_pipeline_flushes_etl_run_before_saving_rejected_records`.
+
+Change its validation fixture to:
+
+```
+validation = SimpleNamespace(    valid_data=dataframe,    invalid_data=pd.DataFrame(),    report={},    issues=[],)
+```
+
+Now find `test_pipeline_rolls_back_rejections_when_loading_fails`.
+
+Make the same change:
+
+```
+validation = SimpleNamespace(    valid_data=dataframe,    invalid_data=pd.DataFrame(),    report={},    issues=[],)
+```
+
+### **Why this is the correct fix**
+
+We should not weaken `DataQualityReport` by making `validation.report` optional.
+
+The report depends on validation metrics. A missing report indicates an incomplete validation result.
+
+Updating the fixtures preserves the production contract and keeps the tests representative of `ValidationResult`.
+
+### **Step 8: Rerun the affected tests**
+
+```
+python -m pytest tests/test_etl_pipeline.py tests/test_data_quality_report.py -v
+```
+
+Share the output. We will proceed to the full suite once all ten tests pass.
+
+---
+
+All 10 focused tests now pass.
+
+10 tests passed
+
+The updated fixtures now match the `ValidationResult` interface. The pipeline also preserves its existing database behaviour:
+
+- ETL run flushes before rejected-record persistence.
+- Loading failures trigger rollback.
+- Failure audit records still persist.
+- Data quality reporting runs after validation.
+
+The integration is ready for full-suite regression testing.
+
+### **Step 9: Run the complete test suite**
+
+Execute:
+
+```
+python -m pytest -v
+```
+
+Share the complete result, including the final test count.
+
+If all tests pass, we will review the changes, inspect the live ETL output, and prepare the Conventional Commit for this implementation step.
+
+</details>
+
 </details>
 
 </details>
