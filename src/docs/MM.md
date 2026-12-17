@@ -21445,6 +21445,61 @@ If everything passes, we'll review the changes and prepare a detailed Convention
 
 We will commit only after verification.
 
+---
+
+Excellent. Step 1 has passed verification.
+
+33 tests passing
+
+### **Verification results**
+
+| Check                          | Result    |
+| ------------------------------ | --------- |
+| Dedicated timer tests          | 3 passed  |
+| Full test suite                | 33 passed |
+| `git diff --check`             | Passed    |
+| Original exception propagation | Preserved |
+| Failed-stage timing            | Verified  |
+| Execution summary              | Verified  |
+
+The diff also shows minor whitespace cleanup and a final newline in `timer.py`. These changes are harmless.
+
+### **Step 1.6: Commit the implementation**
+
+Let's commit the verified change.
+
+Run:
+
+```
+git add src/monitoring/timer.py tests/test_timer.py
+
+git commit -m "fix(monitoring): record execution time for failed stages" `
+-m "Ensure stage durations are recorded regardless of operation outcome.
+
+- Use try/finally to capture execution duration.
+- Preserve successful operation return values.
+- Preserve original exceptions and their propagation.
+- Add dedicated tests for successful and failed operations.
+- Verify failed-stage durations appear in execution summaries."
+```
+
+Then verify:
+
+```
+git status -sb
+git log -1 --oneline --stat
+```
+
+Share the output.
+
+### **What we have improved**
+
+Your monitoring component now captures execution time even when an ETL stage fails.
+
+This matters because failure duration helps distinguish between stages that fail immediately and stages that consume substantial processing time before failing.
+
+After confirming the commit, we'll move to the next Sprint 31 task.
+
 </details>
 
 </details>
