@@ -22701,6 +22701,41 @@ Share the complete result, including the final test count.
 
 If all tests pass, we will review the changes, inspect the live ETL output, and prepare the Conventional Commit for this implementation step.
 
+---
+
+The implementation looks structurally sound.
+
+Review results:
+
+- `DataQualityReport` separates rejected records from validation issues. This distinction is correct because one rejected row might trigger multiple validation rules.
+- The report includes profiling metrics and per-rule validation counts.
+- The pipeline captures the profiling result and passes it to the report.
+- The report runs after validation and before database persistence.
+- Existing pipeline fixtures now include the required `report` field.
+- `git diff --check` passes.
+- All 43 tests pass.
+
+One improvement before committing: strengthen the second report test. Its current assertions check only whether metric labels appear. They do not verify the actual counts.
+
+In `tests/test_data_quality_report.py`, inside `test_report_distinguishes_rejected_records_from_validation_issues`, add these assertions:
+
+```
+assert "Rejected records    : 2" in report_textassert "Validation issues   : 3" in report_textassert "missing_patient_id: 1" in report_textassert "invalid_gender: 2" in report_text
+```
+
+These assertions verify the key distinction directly:
+
+- Rejected records: 2
+- Validation issues: 3
+
+Run the focused tests:
+
+```
+python -m pytest tests/test_data_quality_report.py -v
+```
+
+Share the result. Then we'll run the full suite once more and prepare the commit for Step 5.
+
 </details>
 
 </details>
