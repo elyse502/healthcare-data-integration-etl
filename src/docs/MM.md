@@ -21383,6 +21383,70 @@ At this point, the second and third tests should fail because the current implem
 
 Share the output. We will confirm the failure before modifying `timer.py`.
 
+---
+
+<details>
+<summary>Next</summary>
+Excellent. These failures confirm the exact defect we identified.
+
+Expected test behaviour confirmed
+
+- Successful operation test: passed.
+- Failed operation timing test: failed because the timing dictionary remained empty.
+- Failed stage summary test: failed because the summary showed `0.000 s`.
+
+The original exceptions still propagate correctly. We need to preserve this behaviour.
+
+### **Step 1.4: Update&#x20;**`src/monitoring/timer.py`
+
+Replace the existing `measure()` method with:
+
+```
+    def measure(self, stage_name: str, operation):        """        Execute an operation and record its execution time.        Args:            stage_name: Name of the ETL stage.            operation: Callable representing the stage.        Returns:            Whatever the callable returns.        """        start = perf_counter()        try:            return operation()        finally:            elapsed = perf_counter() - start            self._timings[stage_name] = elapsed
+```
+
+### **Why this implementation works**
+
+- `try` executes the operation.
+- `return` preserves the original result when successful.
+- `finally` executes whether the operation succeeds or raises an exception.
+- The original exception propagates to the caller.
+- The timing dictionary records the duration in both cases.
+
+We also avoid duplicating timing logic.
+
+### **Step 1.5: Verify the implementation**
+
+First, run the dedicated tests:
+
+```
+python -m pytest tests/test_timer.py -v
+```
+
+Then run the entire test suite:
+
+```
+python -m pytest
+```
+
+Finally, check formatting and repository changes:
+
+```
+git diff --check
+git status -sb
+git diff -- src/monitoring/timer.py tests/test_timer.py
+```
+
+Share all outputs.
+
+If everything passes, we'll review the changes and prepare a detailed Conventional Commit:
+
+`fix(monitoring): record execution time for failed stages`
+
+We will commit only after verification.
+
+</details>
+
 </details>
 
 <br/><hr/><br/>
