@@ -12,7 +12,7 @@
 ![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)
 
 [![GitHub](https://img.shields.io/badge/GitHub-Repository-181717?style=flat-square&logo=github&logoColor=white)](https://github.com/elyse502/healthcare-data-integration-etl)
-[![Tests](https://img.shields.io/badge/Tests-Pytest-6A9BCC?style=flat-square&logo=pytest&logoColor=white)](https://pytest.org)
+[![Tests](https://img.shields.io/badge/Tests-80%20Pytest-6A9BCC?style=flat-square&logo=pytest&logoColor=white)](https://pytest.org)
 
 **Building Reliable Healthcare Data Pipelines from Heterogeneous Sources**
 
@@ -84,6 +84,7 @@ The project demonstrates integration patterns and engineering practices. It does
 | Retry | Transient database failures with controlled exponential backoff |
 | Protect | Uncertain commit outcomes from unsafe automatic retries |
 | Migrate | Database schema changes through Alembic |
+| Test | Unit tests and PostgreSQL integration tests |
 
 ---
 
@@ -142,6 +143,12 @@ PostgreSQL conflict handling prevents repeated pipeline executions from creating
 
 Alembic manages database schema changes through versioned migration scripts. Normal application startup does not automatically create or modify database tables.
 
+### Database Integration Testing
+
+The project includes opt-in PostgreSQL integration tests that exercise real database interactions.
+
+These tests verify database connectivity, persistence of patients and rejected records, ETL execution tracking, and transaction rollback. A dedicated test database and transaction-isolation fixture protect the database from unintended changes.
+
 ---
 
 ## 🛠 Technology Stack
@@ -157,7 +164,7 @@ Alembic manages database schema changes through versioned migration scripts. Nor
 | PyYAML | YAML configuration loading |
 | python-dotenv | Environment variable management |
 | psycopg2-binary | PostgreSQL database connectivity |
-| Pytest | Automated testing |
+| Pytest | Automated unit and integration testing |
 | Git | Version control |
 | Python Logging | Application logging and troubleshooting |
 
@@ -250,6 +257,14 @@ Alembic manages database schema changes through versioned migration scripts. Nor
                               │
                               ▼
                          Alembic
+
+                   Database Integration Testing
+                              │
+                              ▼
+                   Dedicated PostgreSQL Test DB
+                              │
+                              ▼
+                   Transaction Rollback Fixture
 ```
 
 ---
@@ -348,6 +363,11 @@ healthcare-data-integration-etl/
 │       └── validator.py
 │
 ├── tests/
+│   ├── integration/
+│   │   ├── conftest.py
+│   │   ├── test_persistence.py
+│   │   └── test_postgres_connection.py
+│   │
 │   ├── test_cleaner.py
 │   ├── test_config_loader.py
 │   ├── test_data_quality_report.py
@@ -368,6 +388,7 @@ healthcare-data-integration-etl/
 ├── alembic.ini
 ├── LICENSE
 ├── main.py
+├── pytest.ini
 ├── README.md
 └── requirements.txt
 ```
@@ -731,6 +752,7 @@ It coordinates processing without tightly coupling individual stages. During ext
 | Data Quality Visibility | Consolidated profiling and validation reports |
 | Schema Evolution | Alembic version-controlled database migrations |
 | Multiple Source Execution | YAML-based source configuration and independent source-level orchestration results |
+| Database Integration Verification | Real PostgreSQL tests with isolated transaction rollback |
 
 ---
 
@@ -865,23 +887,94 @@ Note: Apply database migrations before running the application. Normal applicati
 
 ## 🧪 Testing
 
-The project uses `pytest` for automated testing.
+The project uses `pytest` for automated unit and PostgreSQL integration testing.
 
-Run the complete test suite:
+The project contains 80 automated tests:
+
+- 77 unit tests, run by default.
+- 3 PostgreSQL integration tests, which require explicit opt-in.
+
+### Run the Unit Test Suite
+
+Run the complete default test suite:
 
 ```bash
 python -m pytest -v
 ```
 
-Run a specific test module:
+Expected result:
+
+```text
+77 passed, 3 skipped
+```
+
+The three integration tests skip automatically unless the opt-in environment variable is set.
+
+### Run a Specific Test Module
 
 ```bash
 python -m pytest tests/test_validator.py -v
 ```
 
-The automated test suite currently contains 77 tests.
+### Run PostgreSQL Integration Tests
 
-Coverage includes:
+The integration tests exercise real PostgreSQL interactions rather than mocked database sessions.
+
+They verify:
+
+- PostgreSQL database connectivity.
+- The expected Alembic migration revision.
+- Patient, rejected-record, and ETL execution persistence.
+- Database transaction rollback after a persistence failure.
+
+The integration tests require a dedicated PostgreSQL test database with the following configuration:
+
+| Setting | Required value |
+|---|---|
+| Database name | `healthcare_dw_migration_test` |
+| Alembic revision | `cb83a997ea91` |
+| Opt-in environment variable | `RUN_POSTGRES_INTEGRATION=1` |
+
+The database must have the project migrations applied before running the tests.
+
+In Windows PowerShell:
+
+```powershell
+$env:RUN_POSTGRES_INTEGRATION = "1"
+python -m pytest tests/integration -v
+Remove-Item Env:RUN_POSTGRES_INTEGRATION
+```
+
+In Linux/macOS:
+
+```bash
+RUN_POSTGRES_INTEGRATION=1 python -m pytest tests/integration -v
+```
+
+Expected integration test result:
+
+```text
+3 passed
+```
+
+### Integration Test Database Safety
+
+The integration fixture applies several safeguards:
+
+- Requires explicit opt-in through `RUN_POSTGRES_INTEGRATION=1`.
+- Verifies `DATABASE_NAME` matches `healthcare_dw_migration_test`.
+- Checks the actual connected PostgreSQL database.
+- Verifies the expected Alembic revision.
+- Uses a dedicated SQLAlchemy engine with `NullPool`.
+- Wraps each test in an outer database transaction.
+- Rolls back the outer transaction during fixture teardown.
+- Does not create or modify tables through `Base.metadata.create_all()`.
+
+These safeguards prevent integration tests from running against the normal application database.
+
+### Test Coverage
+
+The automated test suite covers:
 
 - Source configuration validation
 - Extractor factory selection
@@ -899,6 +992,10 @@ Coverage includes:
 - Multi-source orchestration
 - ETL execution tracking
 - Application settings
+- PostgreSQL database connectivity
+- Patient and rejected-record persistence
+- ETL execution persistence
+- Database transaction rollback
 
 ---
 
@@ -920,7 +1017,8 @@ Coverage includes:
 | Database Migrations | Alembic-based schema versioning and migration management |
 | Monitoring | ETL execution tracking, stage-level timing, per-source execution summaries |
 | Logging | Centralized execution and error logging |
-| Testing | Automated pytest suite with 77 tests |
+| Unit Testing | 77 automated pytest tests |
+| Integration Testing | 3 opt-in PostgreSQL integration tests with transaction rollback |
 
 ---
 
@@ -956,6 +1054,7 @@ Coverage includes:
 | Uncertain commit outcome protection | ✅ |
 | Pipeline execution summaries | ✅ |
 | Retry and failure-handling tests | ✅ |
+| PostgreSQL integration tests | ✅ |
 | Automated test suite | ✅ |
 
 ### Planned
@@ -988,7 +1087,7 @@ This project demonstrates practical experience with:
 | Architecture | ETL, Data Integration, Data Harmonization |
 | Quality | Data Validation, Data Quality, Data Warehousing |
 | Patterns | Repository Pattern, Factory Pattern, Context Object |
-| Testing | Automated Testing, Pytest, Failure Simulation |
+| Testing | Unit Testing, PostgreSQL Integration Testing, Pytest, Failure Simulation |
 | Observability | Logging, Execution Tracking, Stage Timing |
 | Reliability | Database Transactions, Controlled Retries, Exponential Backoff, Upserts |
 | Database Management | Alembic, Schema Versioning, Migrations |
@@ -1046,6 +1145,14 @@ Stage-level timing helps identify bottlenecks. As data volume increases, these m
 ### Why use Alembic instead of creating tables during application startup?
 
 Database schema changes need controlled versioning. Alembic provides migration history, repeatable schema upgrades, and a clear separation between application execution and database lifecycle management.
+
+### Why add PostgreSQL integration tests?
+
+Unit tests verify individual components and simulate database interactions. Integration tests verify how those components behave against a real PostgreSQL database.
+
+This project tests database connectivity, persistence, ETL run relationships, and transaction rollback using a dedicated test database.
+
+The fixture uses an outer transaction and rolls back test changes after each test. This keeps the integration tests isolated from one another.
 
 ---
 
