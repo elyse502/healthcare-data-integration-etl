@@ -21713,6 +21713,183 @@ python -m pytest -v
 
 Share the complete result. If all tests pass, we will inspect the final diff, update `src/docs/MM.md`, and prepare the Conventional Commit for Step 2.
 
+---
+
+<details>
+<summary>Next</summary>
+Sprint 31, Step 2 complete
+Your commit is successful and pushed.
+
+Commit: 1ca7024
+
+Message: fix(pipeline): log stage timings after execution failures
+
+Verification:
+- 34 tests passed.
+- git diff --check passed.
+- Working tree is clean.
+- Local branch matches the remote branch.
+- No pending changes.
+Sprint 31 progress
+Step	Area	Status
+1	Record failed-stage execution duration	Complete
+2	Log timing summaries after pipeline failures	Complete
+3	Next reliability improvement	Pending
+
+Next: Review orchestrator execution reporting
+Our next focus is src/pipeline/orchestrator.py.
+
+We previously identified an observability gap. The orchestrator logs how many sources it processed, but does not provide an aggregate summary of successful sources, failed sources, and total loaded records.
+
+Before changing anything, let's inspect the current implementation and tests.
+
+Run:
+Get-Content src/pipeline/orchestrator.py
+Get-Content tests/test_orchestrator.py
+
+
+Share both outputs.
+
+We will review the current behaviour, define the expected reporting contract, and write regression tests before implementing the improvement.
+
+---
+
+The orchestrator review confirms an observability gap.
+
+Your current implementation already handles individual source outcomes correctly:
+
+- Records each source as `SUCCESS` or `FAILED`.
+- Tracks loaded record counts for successful sources.
+- Captures error messages for failed sources.
+- Continues processing after a source failure.
+- Returns a list of `SourceRunResult` objects.
+
+The missing piece is the final aggregate execution report.
+
+## **Step 3: Multi-source execution summary**
+
+I recommend adding these metrics to the final orchestration log:
+
+| Metric               | Meaning                                         |
+| -------------------- | ----------------------------------------------- |
+| Total sources        | Number of configured sources                    |
+| Successful sources   | Sources with `SUCCESS` status                   |
+| Failed sources       | Sources with `FAILED` status                    |
+| Total loaded records | Sum of records loaded across successful sources |
+
+For example, given three sources with two successes and one failure:
+
+```
+============================================================
+MULTI-SOURCE ETL EXECUTION SUMMARY
+============================================================
+Total sources       : 3
+Successful sources  : 2
+Failed sources      : 1
+Total loaded records: 3
+============================================================
+```
+
+The summary should use the returned `SourceRunResult` objects as its source of truth. We should preserve the current return type and per-source error handling.
+
+We will implement this as a reporting improvement, not a change to pipeline execution.
+
+Before touching the production code, let's add a regression test for a mixed execution result. This verifies both success and failure accounting.
+
+## **Step 3.1: Add the regression test**
+
+Open `tests/test_orchestrator.py` and append:
+
+```
+def test_orchestrator_logs_execution_summary(monkeypatch, tmp_path):    config_path = create_test_config(tmp_path)    pipeline = MagicMock()    pipeline.run.side_effect = [        pd.DataFrame({"patient_id": ["001", "002"]}),        RuntimeError("Hospital B extraction failed"),        pd.DataFrame({"patient_id": ["003"]}),    ]    logger_mock = MagicMock()    monkeypatch.setattr(        "src.pipeline.orchestrator.logger",        logger_mock,    )    orchestrator = ETLOrchestrator(        config_path=config_path,        pipeline=pipeline,    )    results = orchestrator.run_all()    assert len(results) == 3    summary_calls = [        call        for call in logger_mock.info.call_args_list        if call.args and call.args[0] == "\n%s"    ]    assert len(summary_calls) == 1    summary = summary_calls[0].args[1]
+```
+
+### **Run the new test**
+
+```
+python -m pytest tests/test_orchestrator.py::test_orchestrator_logs_execution_summary -v
+```
+
+Expected result at this stage: the test fails because the orchestrator does not yet log an aggregate summary.
+
+Share the output. After confirming the expected failure, we will implement the reporting logic in `src/pipeline/orchestrator.py`.
+
+---
+
+The regression test failed for the expected reason. The orchestrator processes all three sources, but no aggregate summary gets logged.
+
+## **Step 3.2: Implement aggregate execution reporting**
+
+Open `src/pipeline/orchestrator.py`.
+
+Inside `run_all()`, find the existing final logging block:
+
+```
+logger.info(    "Multi-source ETL orchestration completed. Processed %s sources.",    len(results),)return results
+```
+
+Replace it with:
+
+```
+successful_sources = sum(    result.status == "SUCCESS"    for result in results)failed_sources = sum(    result.status == "FAILED"    for result in results)total_loaded_records = sum(    result.loaded_records    for result in results)summary = "\n".join(    [        "=" * 60,        "MULTI-SOURCE ETL EXECUTION SUMMARY",        "=" * 60,        f"{'Total sources':<22}: {len(results)}",        f"{'Successful sources':<22}: {successful_sources}",        f"{'Failed sources':<22}: {failed_sources}",        f"{'Total loaded records':<22}: {total_loaded_records}",        "=" * 60,    ])logger.info("\n%s", summary)return results
+```
+
+### **Why this implementation?**
+
+1. It calculates metrics from the final source results.
+2. It counts successful and failed sources separately.
+3. It sums loaded records across all sources.
+4. It handles an empty source configuration without special cases.
+5. It preserves the existing `list[SourceRunResult]` return contract.
+
+The summary remains informational. A failed source does not prevent the orchestrator from processing the remaining sources.
+
+### **Verify the implementation**
+
+First, run the new regression test:
+
+```
+python -m pytest tests/test_orchestrator.py::test_orchestrator_logs_execution_summary -v
+```
+
+Expected result: `1 passed`.
+
+Share the output before we proceed to the existing orchestrator tests.
+
+---
+
+The summary logic works. The test exposed a formatting mismatch.
+
+Your current implementation uses a field width of 22 characters. The test expects 20 characters, based on the longest label, `Total loaded records`.
+
+Let's keep the report compact and align every colon consistently.
+
+## **Step 3.2.1: Correct the summary alignment**
+
+In `src/pipeline/orchestrator.py`, change all four formatting expressions from:
+
+```
+f"{'Total sources':<22}: {len(results)}",f"{'Successful sources':<22}: {successful_sources}",f"{'Failed sources':<22}: {failed_sources}",f"{'Total loaded records':<22}: {total_loaded_records}",
+```
+
+To:
+
+```
+f"{'Total sources':<20}: {len(results)}",f"{'Successful sources':<20}: {successful_sources}",f"{'Failed sources':<20}: {failed_sources}",f"{'Total loaded records':<20}: {total_loaded_records}",
+```
+
+This aligns the report labels using the longest label as the field width.
+
+Save the file and rerun:
+
+```
+python -m pytest tests/test_orchestrator.py::test_orchestrator_logs_execution_summary -v
+```
+
+Share the result. We will continue once the regression test passes.
+
+</details>
+
 </details>
 
 </details>
