@@ -93,9 +93,25 @@ class ETLOrchestrator:
 
             results.append(result)
 
-        logger.info(
-            "Multi-source ETL orchestration completed. Processed %s sources.",
-            len(results),
+        successful_sources = sum(result.status == "SUCCESS" for result in results)
+
+        failed_sources = sum(result.status == "FAILED" for result in results)
+
+        total_loaded_records = sum(result.loaded_records for result in results)
+
+        summary = "\n".join(
+            [
+                "=" * 60,
+                "MULTI-SOURCE ETL EXECUTION SUMMARY",
+                "=" * 60,
+                f"{'Total sources':<20}: {len(results)}",
+                f"{'Successful sources':<20}: {successful_sources}",
+                f"{'Failed sources':<20}: {failed_sources}",
+                f"{'Total loaded records':<20}: {total_loaded_records}",
+                "=" * 60,
+            ]
         )
+
+        logger.info("\n%s", summary)
 
         return results

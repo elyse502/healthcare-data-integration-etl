@@ -116,3 +116,47 @@ def test_orchestrator_resolves_relative_source_paths(tmp_path):
 
     assert source_path == expected_path
     assert source_path.is_absolute()
+
+
+def test_orchestrator_logs_execution_summary(monkeypatch, tmp_path):
+    config_path = create_test_config(tmp_path)
+
+    pipeline = MagicMock()
+    pipeline.run.side_effect = [
+        pd.DataFrame({"patient_id": ["001", "002"]}),
+        RuntimeError("Hospital B extraction failed"),
+        pd.DataFrame({"patient_id": ["003"]}),
+    ]
+
+    logger_mock = MagicMock()
+
+    monkeypatch.setattr(
+        "src.pipeline.orchestrator.logger",
+        logger_mock,
+    )
+
+    orchestrator = ETLOrchestrator(
+        config_path=config_path,
+        pipeline=pipeline,
+    )
+
+    results = orchestrator.run_all()
+
+    assert len(results) == 3
+
+    summary_calls = [
+        call
+        for call in logger_mock.info.call_args_list
+        if call.args and call.args[0] == "\n%s"
+    ]
+
+    assert len(summary_calls) == 1
+
+    summary = summary_calls[0].args[1]
+
+    assert "MULTI-SOURCE ETL EXECUTION SUMMARY" in summary
+    assert "Total sources       : 3" in summary
+    assert "Successful sources  : 2" in summary
+    assert "Failed sources      : 1" in summary
+    assert "Total loaded records: 3" in summary
+    assert summary.endswith("=" * 60)
