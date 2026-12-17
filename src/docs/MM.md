@@ -22942,6 +22942,79 @@ Share both outputs.
 
 We won't implement the retry utility until these settings load correctly.
 
+---
+
+The diff is clean and the changes are limited to the intended configuration files.
+
+I noticed two small improvements before committing:
+
+1. Both files lack a final newline. Add one to each file.
+2. We should add dedicated tests for the new settings. The existing six tests cover source configuration, not database retry configuration.
+
+### **Step 6.3.1: Add settings tests**
+
+Create:
+
+```
+tests/test_settings.py
+```
+
+Add these tests:
+
+```
+import importlibimport src.config.settings as settings_moduledef test_settings_load_database_retry_defaults(monkeypatch):    monkeypatch.delenv("DB_MAX_RETRIES", raising=False)    monkeypatch.delenv("DB_RETRY_BASE_DELAY", raising=False)    monkeypatch.delenv("DB_RETRY_MAX_DELAY", raising=False)    module = importlib.reload(settings_module)    assert module.settings.db_max_retries == 3    assert module.settings.db_retry_base_delay == 1.0    assert module.settings.db_retry_max_delay == 8.0def test_settings_load_custom_database_retry_values(monkeypatch):    monkeypatch.setenv("DB_MAX_RETRIES", "5")    monkeypatch.setenv("DB_RETRY_BASE_DELAY", "0.5")    monkeypatch.setenv("DB_RETRY_MAX_DELAY", "10.0")    module = importlib.reload(settings_module)    assert module.settings.db_max_retries == 5    assert module.settings.db_retry_base_delay == 0.5    assert module.settings.db_retry_max_delay == 10.0
+```
+
+These tests verify both default and environment-provided values.
+
+Run:
+
+```
+python -m pytest tests/test_settings.py -v
+```
+
+Share the result. Afterward, we'll run the full suite and review the final changes before committing.
+
+Suggested commit once verified:
+
+`feat(config): add configurable database retry settings`
+
+This keeps configuration work separate from the retry implementation.
+
+---
+
+Both settings tests pass. The default values and custom environment values load correctly.
+
+Before moving to the retry implementation, we should address one test-isolation issue.
+
+Your second test reloads `src.config.settings` with custom values. After the test finishes, the module-level `settings` object still holds those values. Other tests might then use the wrong retry configuration.
+
+### **Step 6.3.1: Restore settings after each test**
+
+In `tests/test_settings.py`, add this fixture:
+
+```
+import pytest@pytest.fixture(autouse=True)def restore_settings_module(monkeypatch):    yield    monkeypatch.undo()    importlib.reload(settings_module)
+```
+
+Keep your two existing tests unchanged.
+
+This fixture:
+
+1. Runs automatically for both tests.
+2. Restores environment variables after each test.
+3. Reloads the settings module using the restored environment.
+4. Prevents custom test values from leaking into other tests.
+
+Now run:
+
+```
+python -m pytest tests/test_settings.py -v
+python -m pytest -v
+```
+
+Share both outputs. We will verify the full suite before moving to the retry implementation.
+
 </details>
 
 </details>
