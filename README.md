@@ -71,23 +71,23 @@ The project demonstrates integration patterns and engineering practices. It does
 
 | Capability | Description |
 |---|---|
-| **Extract** | Data from heterogeneous sources using CSV, Excel, and JSON extractors |
-| **Profile** | Incoming datasets for quality assessment |
-| **Standardize** | Source-specific structures into a canonical schema |
-| **Clean** | Normalize values such as gender and dates |
-| **Validate** | Apply reusable data-quality rules |
-| **Separate** | Valid and rejected records with validation reasons |
-| **Load** | Valid records into PostgreSQL |
-| **Handle** | Repeated loads through PostgreSQL upserts |
-| **Track** | Pipeline executions, processing counts, and timing |
-| **Monitor** | Pipeline stages through execution metrics and logs |
-| **Migrate** | Database schema changes through Alembic |
+| Extract | Data from CSV, Excel, and JSON sources |
+| Profile | Incoming datasets for quality assessment |
+| Standardize | Source-specific structures into a canonical schema |
+| Clean | Normalize values such as gender and dates |
+| Validate | Apply reusable data-quality rules |
+| Separate | Valid and rejected records with validation reasons |
+| Load | Valid records into PostgreSQL |
+| Handle | Repeated loads through PostgreSQL upserts |
+| Track | Pipeline executions, processing counts, and timing |
+| Monitor | Execution metrics, quality reports, and logs |
+| Retry | Transient database failures with controlled exponential backoff |
+| Protect | Uncertain commit outcomes from unsafe automatic retries |
+| Migrate | Database schema changes through Alembic |
 
 ---
 
 ## 🛠 Key Engineering Principles
-
-The project applies engineering principles commonly used in data integration systems.
 
 ### Separation of Concerns
 
@@ -111,7 +111,24 @@ The configuration loader validates source names, formats, and file paths before 
 
 ### Fail Fast on Pipeline Failures
 
-Unexpected failures trigger transaction rollback. The pipeline logs the error and records the failed execution through an independent database session.
+Unexpected failures trigger transaction rollback. The pipeline logs diagnostic information and records failed executions through an independent database session.
+
+### Controlled Database Retries
+
+The database retry mechanism:
+
+- Identifies transient PostgreSQL errors using SQLSTATE codes.
+- Retries eligible failures within a configurable limit.
+- Uses exponential backoff between retry attempts.
+- Creates a fresh database session for every persistence attempt.
+- Stops retrying permanent database errors.
+- Avoids automatic retries when a commit outcome is uncertain.
+
+### Commit Outcome Protection
+
+A connection failure during commit introduces uncertainty. The database might have committed the transaction even though the application did not receive confirmation.
+
+The pipeline identifies uncertain commit outcomes and stops automatic retries and failure auditing. This avoids duplicate writes and misleading execution records.
 
 ### Data Quality Before Loading
 
@@ -131,18 +148,18 @@ Alembic manages database schema changes through versioned migration scripts. Nor
 
 | Technology | Purpose |
 |---|---|
-| **Python** | ETL implementation |
-| **Pandas** | Data processing and transformation |
-| **PostgreSQL** | Centralized relational database |
-| **SQLAlchemy** | Database access, ORM, and transaction management |
-| **Alembic** | Database schema versioning and migrations |
-| **OpenPyXL** | Excel file extraction |
-| **PyYAML** | YAML configuration loading |
-| **python-dotenv** | Environment variable management |
-| **psycopg2-binary** | PostgreSQL database connectivity |
-| **Pytest** | Automated testing |
-| **Git** | Version control |
-| **Python Logging** | Application logging and troubleshooting |
+| Python | ETL implementation |
+| Pandas | Data processing and transformation |
+| PostgreSQL | Centralized relational database |
+| SQLAlchemy | Database access, ORM, and transaction management |
+| Alembic | Database schema versioning and migrations |
+| OpenPyXL | Excel file extraction |
+| PyYAML | YAML configuration loading |
+| python-dotenv | Environment variable management |
+| psycopg2-binary | PostgreSQL database connectivity |
+| Pytest | Automated testing |
+| Git | Version control |
+| Python Logging | Application logging and troubleshooting |
 
 ---
 
@@ -209,11 +226,25 @@ Alembic manages database schema changes through versioned migration scripts. Nor
                    ┌─────────────────────────────────────────────┐
                    │           Monitoring & Tracking             │
                    │                                             │
-                   │       ETLRunRepository • Logs • Timers      │
+                   │ ETLRunRepository • DataQualityReport        │
+                   │ StageTimer • Centralized Logging            │
                    │                                             │
                    │              PostgreSQL                     │
                    │                etl_runs                     │
                    └─────────────────────────────────────────────┘
+
+                   Database Reliability
+                          │
+             ┌────────────┼─────────────┐
+             ▼            ▼             ▼
+         SQLAlchemy    Retry Logic   Transaction
+         Sessions      & Backoff     Management
+             │            │             │
+             └────────────┼─────────────┘
+                          │
+                          ▼
+                  Fresh Session Retries
+                  Commit Outcome Protection
 
                    Database Schema Management
                               │
@@ -256,7 +287,8 @@ healthcare-data-integration-etl/
 │   │
 │   ├── database/
 │   │   ├── connection.py
-│   │   └── models.py
+│   │   ├── models.py
+│   │   └── retry.py
 │   │
 │   ├── docs/
 │   │   ├── MM.md
@@ -289,7 +321,8 @@ healthcare-data-integration-etl/
 │   │   └── orchestrator.py
 │   │
 │   ├── profiling/
-│   │   └── profiler.py
+│   │   ├── profiler.py
+│   │   └── report.py
 │   │
 │   ├── transform/
 │   │   ├── cleaners.py
@@ -317,12 +350,17 @@ healthcare-data-integration-etl/
 ├── tests/
 │   ├── test_cleaner.py
 │   ├── test_config_loader.py
+│   ├── test_data_quality_report.py
+│   ├── test_database_retry.py
 │   ├── test_etl_pipeline.py
 │   ├── test_extractor_factory.py
 │   ├── test_json_extractor.py
 │   ├── test_orchestrator.py
+│   ├── test_profiler.py
 │   ├── test_run_tracker.py
+│   ├── test_settings.py
 │   ├── test_standardizer.py
+│   ├── test_timer.py
 │   └── test_validator.py
 │
 ├── .env.example
@@ -343,7 +381,7 @@ healthcare-data-integration-etl/
 The pipeline identifies the appropriate extractor through `ExtractorFactory`.
 
 ```python
-extractor = ExtractorFactory.create(source)
+extractor = ExtractorFactory.create(source_type)
 dataframe = extractor.extract(source)
 ```
 
@@ -489,44 +527,45 @@ The patient ID acts as the conflict key for patient-record upserts.
 
 This prevents repeated executions from creating duplicate patient records.
 
-### 9. Transaction Management
+### 9. Transaction Management and Retry Handling
 
 The pipeline uses SQLAlchemy sessions to manage database transactions.
 
-The normal successful execution follows this general flow:
+Each persistence attempt follows this sequence:
 
 ```text
-Start transaction
-       │
-       ▼
+Create fresh database session
+          │
+          ▼
+Save ETL execution record
+          │
+          ▼
+Flush execution record
+          │
+          ▼
 Save rejected records
-       │
-       ▼
+          │
+          ▼
 Load valid records
-       │
-       ▼
-Save ETL execution
-       │
-       ▼
-COMMIT
+          │
+          ▼
+Update execution metrics
+          │
+          ▼
+Commit transaction
 ```
 
-On an unexpected failure:
+All persistence operations belong to one transaction. A failure before a successful commit triggers rollback.
 
-```text
-ROLLBACK
-    │
-    ▼
-Log failure
-    │
-    ▼
-Save failed execution
-    │
-    ▼
-Propagate error
-```
+For eligible transient database failures, the pipeline retries persistence using a fresh session. Extraction, profiling, transformation, and validation do not run again.
 
-Failed execution tracking uses an independent database session. This allows the failure record to persist even after the main transaction rolls back.
+The retry mechanism uses exponential backoff and configurable retry limits.
+
+A connection failure during commit introduces a separate risk. The database might have committed the transaction even though the application did not receive confirmation.
+
+The pipeline identifies these uncertain outcomes and stops automatic retries and failure auditing.
+
+For confirmed failures, the pipeline records a failed execution through an independent database session.
 
 ### 10. Execution Tracking
 
@@ -565,6 +604,19 @@ Total             : 0.184 s
 
 The displayed values are illustrative. Actual durations depend on the execution environment and input data.
 
+The pipeline also produces consolidated data-quality reports containing:
+
+- Extracted record count
+- Dataset dimensions
+- Missing values
+- Duplicate rows
+- Valid record count
+- Rejected record count
+- Validation issue totals
+- Validation issue counts by rule
+
+These metrics provide visibility into both dataset quality and pipeline execution.
+
 ### 12. Logging
 
 Centralized logging provides operational visibility and supports troubleshooting.
@@ -576,6 +628,15 @@ Example log output:
 2026-07-27 07:30:06,642 | INFO | Extracted 3 records
 2026-07-27 07:30:06,665 | INFO | Standardizing columns
 ```
+
+The pipeline also logs:
+
+- Per-source execution summaries
+- Successful and failed source counts
+- Total loaded records
+- Stage execution durations
+- Transient database retry attempts
+- Persistence failures and rollback errors
 
 ---
 
@@ -650,7 +711,7 @@ This structure supports reusable validation logic and easier extension.
 
 `PipelineContext` carries shared state across pipeline stages.
 
-It helps coordinate processing without tightly coupling individual stages.
+It coordinates processing without tightly coupling individual stages. During extraction and transformation, the database session is not required. Each persistence attempt receives its own session.
 
 ---
 
@@ -658,14 +719,18 @@ It helps coordinate processing without tightly coupling individual stages.
 
 | Challenge | Solution |
 |---|---|
-| **Heterogeneous Source Schemas** | Source-specific standardization into a canonical schema |
-| **Poor Source Data Quality** | Transformation, validation, and valid/rejected record separation |
-| **Duplicate Records** | `DuplicatePatientIdRule` |
-| **Database Conflicts** | PostgreSQL `ON CONFLICT` upsert |
-| **Pipeline Failures** | SQLAlchemy transactions, rollback, and independent failed-run tracking |
-| **Operational Troubleshooting** | Centralized logging, ETL execution history, stage timing, and rejected-record tracking |
-| **Schema Evolution** | Alembic version-controlled database migrations |
-| **Multiple Source Execution** | YAML-based source configuration and independent source-level orchestration results |
+| Heterogeneous Source Schemas | Source-specific standardization into a canonical schema |
+| Poor Source Data Quality | Transformation, validation, and valid/rejected record separation |
+| Duplicate Records | `DuplicatePatientIdRule` |
+| Database Conflicts | PostgreSQL `ON CONFLICT` upsert |
+| Pipeline Failures | SQLAlchemy transactions, rollback, and independent failed-run tracking |
+| Transient Database Failures | SQLSTATE classification, controlled retries, and exponential backoff |
+| Failed Transaction Reuse | Fresh database session for every persistence attempt |
+| Uncertain Commit Outcomes | Stop automatic retries and failure auditing |
+| Operational Troubleshooting | Centralized logging, ETL execution history, stage timing, and rejected-record tracking |
+| Data Quality Visibility | Consolidated profiling and validation reports |
+| Schema Evolution | Alembic version-controlled database migrations |
+| Multiple Source Execution | YAML-based source configuration and independent source-level orchestration results |
 
 ---
 
@@ -742,7 +807,27 @@ DATABASE_PASSWORD=your_database_password
 
 Keep your `.env` file private. Do not commit database credentials.
 
-#### 6. Apply database migrations
+#### 6. Configure database retry settings
+
+The pipeline supports configurable retry limits and delays.
+
+```env
+DB_MAX_RETRIES=3
+DB_RETRY_BASE_DELAY=1.0
+DB_RETRY_MAX_DELAY=8.0
+```
+
+| Variable | Description | Default |
+|---|---|---|
+| `DB_MAX_RETRIES` | Maximum number of retries after the initial attempt | `3` |
+| `DB_RETRY_BASE_DELAY` | Initial retry delay in seconds | `1.0` |
+| `DB_RETRY_MAX_DELAY` | Maximum retry delay in seconds | `8.0` |
+
+The retry mechanism uses exponential backoff.
+
+A retry limit of three allows up to four total persistence attempts, including the initial attempt.
+
+#### 7. Apply database migrations
 
 The project uses Alembic to manage database schema creation and changes.
 
@@ -760,7 +845,7 @@ Verify the current migration revision:
 python -m alembic current
 ```
 
-#### 7. Run the ETL pipeline
+#### 8. Run the ETL pipeline
 
 ```bash
 python main.py
@@ -785,7 +870,7 @@ The project uses `pytest` for automated testing.
 Run the complete test suite:
 
 ```bash
-python -m pytest
+python -m pytest -v
 ```
 
 Run a specific test module:
@@ -794,18 +879,26 @@ Run a specific test module:
 python -m pytest tests/test_validator.py -v
 ```
 
-Current tests cover:
+The automated test suite currently contains 77 tests.
+
+Coverage includes:
 
 - Source configuration validation
 - Extractor factory selection
-- JSON extraction
+- CSV, Excel, and JSON extraction
 - Data cleaning and schema standardization
 - Patient data validation
-- ETL pipeline execution
-- Source orchestration
-- ETL run tracking
-
-The current automated test suite contains 30 tests.
+- Dataset profiling
+- Consolidated data-quality reporting
+- Database retry classification
+- Exponential backoff and retry limits
+- Fresh-session persistence retries
+- Retry exhaustion and failure auditing
+- Uncertain commit outcome handling
+- Pipeline execution timing
+- Multi-source orchestration
+- ETL execution tracking
+- Application settings
 
 ---
 
@@ -813,18 +906,21 @@ The current automated test suite contains 30 tests.
 
 | Category | Capabilities |
 |---|---|
-| **Extraction** | CSV, Excel, JSON |
-| **Configuration** | YAML-based source definitions, source-specific configuration validation |
-| **Orchestration** | Multi-source execution with independent source-level results |
-| **Profiling** | Row count, column information, missing values, duplicate detection |
-| **Transformation** | Column standardization, gender normalization, date normalization |
-| **Validation** | Patient ID, duplicate patient ID, gender, date of birth, phone number |
-| **Loading** | PostgreSQL persistence with upsert support |
-| **Rejected Records** | Original payload preservation, validation reasons, ETL run association |
-| **Transactions** | SQLAlchemy transaction management, rollback, independent failure tracking |
-| **Database Migrations** | Alembic-based schema versioning and migration management |
-| **Monitoring** | ETL execution tracking, stage-level timing, centralized logging |
-| **Testing** | Automated pytest suite with 30 tests |
+| Extraction | CSV, Excel, JSON |
+| Configuration | YAML-based source definitions and validation |
+| Orchestration | Multi-source execution with independent source-level results |
+| Profiling | Dataset dimensions, missing values, duplicate detection |
+| Transformation | Column standardization, gender normalization, date normalization |
+| Validation | Patient ID, duplicate patient ID, gender, date of birth, phone number |
+| Data Quality Reporting | Consolidated profiling and validation metrics |
+| Loading | PostgreSQL persistence with upsert support |
+| Rejected Records | Original payload preservation, validation reasons, ETL run association |
+| Transactions | Atomic persistence, rollback, independent failure tracking |
+| Database Reliability | Transient error classification, exponential backoff, fresh-session retries, uncertain commit protection |
+| Database Migrations | Alembic-based schema versioning and migration management |
+| Monitoring | ETL execution tracking, stage-level timing, per-source execution summaries |
+| Logging | Centralized execution and error logging |
+| Testing | Automated pytest suite with 77 tests |
 
 ---
 
@@ -854,6 +950,12 @@ The current automated test suite contains 30 tests.
 | ETL execution tracking | ✅ |
 | Stage-level pipeline timing | ✅ |
 | Centralized logging | ✅ |
+| Consolidated data-quality reporting | ✅ |
+| Controlled database retry mechanisms | ✅ |
+| Fresh-session persistence retries | ✅ |
+| Uncertain commit outcome protection | ✅ |
+| Pipeline execution summaries | ✅ |
+| Retry and failure-handling tests | ✅ |
 | Automated test suite | ✅ |
 
 ### Planned
@@ -866,10 +968,8 @@ The current automated test suite contains 30 tests.
 | FastAPI integration | Medium |
 | Airflow orchestration | Medium |
 | Scheduled ETL execution | Medium |
-| Retry mechanisms | Medium |
-| Pipeline health monitoring | Medium |
 | Data reconciliation | Low |
-| Pipeline metrics and dashboard | Low |
+| Pipeline metrics dashboard | Low |
 | Dockerized deployment | Low |
 | CI/CD automation | Low |
 | HL7 FHIR integration | Low |
@@ -882,16 +982,16 @@ This project demonstrates practical experience with:
 
 | Category | Skills |
 |---|---|
-| **Languages** | Python, SQL |
-| **Databases** | PostgreSQL |
-| **Libraries** | Pandas, SQLAlchemy, OpenPyXL |
-| **Architecture** | ETL, Data Integration, Data Harmonization |
-| **Quality** | Data Validation, Data Quality, Data Warehousing |
-| **Patterns** | Repository Pattern, Factory Pattern |
-| **Testing** | Automated Testing, Pytest |
-| **Observability** | Logging, Monitoring, Error Handling |
-| **Reliability** | Database Transactions, Upserts |
-| **Database Management** | Alembic, Schema Versioning, Migrations |
+| Languages | Python, SQL |
+| Databases | PostgreSQL |
+| Libraries | Pandas, SQLAlchemy, OpenPyXL |
+| Architecture | ETL, Data Integration, Data Harmonization |
+| Quality | Data Validation, Data Quality, Data Warehousing |
+| Patterns | Repository Pattern, Factory Pattern, Context Object |
+| Testing | Automated Testing, Pytest, Failure Simulation |
+| Observability | Logging, Execution Tracking, Stage Timing |
+| Reliability | Database Transactions, Controlled Retries, Exponential Backoff, Upserts |
+| Database Management | Alembic, Schema Versioning, Migrations |
 
 ---
 
@@ -914,6 +1014,26 @@ They solve different problems.
 ### Why use transactions?
 
 A pipeline should avoid partial writes. If a database operation fails, the main transaction rolls back so the database does not retain an incomplete set of writes.
+
+### Why use fresh sessions for retries?
+
+A failed transaction leaves a SQLAlchemy session in a state requiring rollback. Reusing the same session for another persistence attempt introduces unnecessary risk.
+
+Creating a fresh session for each attempt gives every transaction a clean database interaction context.
+
+### Why use exponential backoff?
+
+Repeatedly retrying a failed database operation without delays increases pressure on an already struggling database.
+
+Exponential backoff increases the delay between attempts while respecting a configured maximum. This gives the database time to recover.
+
+### Why distinguish uncertain commit outcomes?
+
+A connection failure during commit does not always mean the database rolled back the transaction.
+
+The database might have committed successfully before the connection failed. Retrying blindly risks duplicate or inconsistent execution records.
+
+The pipeline stops automatic retries when it detects an uncertain commit outcome.
 
 ### Why track execution history?
 
