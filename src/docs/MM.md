@@ -24772,6 +24772,38 @@ Share the output.
 
 I’ll check the test configuration, database safety guards, documentation, and pending files. Then we’ll prepare the Conventional Commit for the integration-test work.
 
+---
+
+The final review looks good. The database safety checks are in place, and `git diff --check` returned no errors.
+
+One documentation update is still needed before committing.
+
+Your README currently reports 77 tests. The project now has 77 unit tests and 3 PostgreSQL integration tests, for 80 tests total. The integration tests require explicit opt-in.
+
+### **Step 1.17. Update README testing documentation**
+
+Please display these sections so I can give you exact replacements without disturbing the rest of your README:
+
+```
+Get-Content README.md | Select-Object -Skip 860 -First 35
+Get-Content README.md | Select-Object -Skip 915 -First 15
+Get-Content tests/integration/test_persistence.py -TotalCount 15
+```
+
+The README should document both commands:
+
+```
+# Unit tests
+python -m pytest -v
+
+# PostgreSQL integration tests
+$env:RUN_POSTGRES_INTEGRATION = "1"
+python -m pytest tests/integration -v
+Remove-Item Env:RUN_POSTGRES_INTEGRATION
+```
+
+After the documentation update, we’ll rerun both suites, review the complete staged diff, and commit the integration-test work.
+
 </details>
 
 </details>
