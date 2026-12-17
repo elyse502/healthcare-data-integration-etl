@@ -23917,6 +23917,263 @@ Expected result: 11 tests pass.
 
 Send me the output. We will inspect any failure before proceeding to the full test suite.
 
+---
+
+<details>
+<summary>Testing...</summary>
+Your `.env` currently points to `healthcare_dw`, your primary database.
+
+We will leave that database untouched. The migration test database, `healthcare_dw_migration_test`, is our target for live verification.
+
+### **Step 1. Temporarily select the test database**
+
+In the same PowerShell session, run:
+
+```
+$env:DATABASE_NAME = "healthcare_dw_migration_test"
+```
+
+Verify the application picked up the override:
+
+```
+python -c "from src.config.settings import settings; print('Database host:', settings.database_host); print('Database name:', settings.database_name)"
+```
+
+Expected database name:
+
+```
+healthcare_dw_migration_test
+```
+
+### **Step 2. Verify the migration state**
+
+Run:
+
+```
+python -m alembic current
+```
+
+Expected revision:
+
+```
+cb83a997ea91 (head)
+```
+
+Share both command outputs before running the ETL. We'll confirm the database target and migration state first.
+
+---
+
+The database override worked. Alembic confirms `healthcare_dw_migration_test` is at `cb83a997ea91 (head)`.
+
+We have confirmed the correct test database. The primary `healthcare_dw` database remains untouched.
+
+### **Step 3. Run the ETL against the test database**
+
+Run:
+
+```
+python main.py
+```
+
+This will process the three configured synthetic hospital sources and write ETL runs, patient records, and rejected records to the test database.
+
+Share the complete output. We'll inspect source results, retry-related logs, and any errors before checking the database records.
+
+---
+
+The live ETL run succeeded on the migration test database.
+
+3 of 3 sources succeeded
+
+| Source     | Extracted | Valid | Rejected | Loaded |
+| ---------- | --------- | ----- | -------- | ------ |
+| hospital_a | 4         | 1     | 3        | 1      |
+| hospital_b | 2         | 1     | 1        | 1      |
+| hospital_c | 1         | 1     | 0        | 1      |
+| Total      | 7         | 3     | 4        | 3      |
+
+The run confirms:
+
+- CSV, Excel, and JSON extraction still work.
+- Profiling and consolidated quality reports run for every source.
+- All three persistence transactions committed successfully.
+- The orchestrator reports zero failed sources.
+
+No retry occurred during this run. The retry tests cover transient failures, retry exhaustion, and uncertain commit outcomes. A successful run alone does not exercise those paths.
+
+### **Step 4. Verify persisted database records**
+
+Run this read-only check:
+
+```
+python -c "from sqlalchemy import text; from src.database.connection import SessionLocal; session=SessionLocal(); print('Patients:', session.execute(text('SELECT COUNT(*) FROM patients')).scalar_one()); print('ETL runs:', session.execute(text('SELECT COUNT(*) FROM etl_runs')).scalar_one()); print('Rejected records:', session.execute(text('SELECT COUNT(*) FROM rejected_records')).scalar_one()); print('Rejected records linked to runs:', session.execute(text('SELECT COUNT(*) FROM rejected_records WHERE etl_run_id IS NOT NULL')).scalar_one()); session.close()"
+```
+
+Share the counts. Then we'll review the final changes and prepare the retry integration commit separately from the README commit.
+
+---
+
+The database counts confirm successful persistence:
+
+| Table                               | Records |
+| ----------------------------------- | ------- |
+| `patients`                          | 3       |
+| `etl_runs`                          | 6       |
+| `rejected_records`                  | 8       |
+| Rejected records linked to ETL runs | 8       |
+
+All eight rejected records have valid ETL run relationships. The test database now contains six execution records, including the three from this live run.
+
+### **Step 5. Final code review**
+
+Before committing, let's inspect the retry utility and context changes.
+
+Run:
+
+```
+git diff -- src/database/retry.py src/pipeline/context.py
+```
+
+Share the output. I'll review the implementation before we inspect the pipeline integration and tests.
+
+---
+
+The changes look sound so far.
+
+- `CommitOutcomeUnknownError` separates uncertain commits from retryable failures.
+- `is_commit_outcome_unknown()` checks invalidated connections and PostgreSQL connection or shutdown errors.
+- `PipelineContext.session` is optional because each persistence attempt now owns a fresh session.
+- The formatting changes in `context.py` are clean.
+
+One important detail: the optional session requires every database operation to receive a context with an active session. I'll verify this in the pipeline implementation.
+
+First, exit the Git pager by pressing `q`.
+
+Then run:
+
+```
+git diff -- src/pipeline/etl_pipeline.py
+```
+
+Share the complete output. We'll review the transaction boundaries, retry handling, and failure audit before moving to the tests.
+
+---
+
+The pipeline integration has the right transaction structure.
+
+1. Extraction, profiling, transformation, and validation run once.
+2. Each persistence attempt gets a fresh SQLAlchemy session.
+3. Failed attempts roll back before retry.
+4. Only transient database errors reach the retry mechanism.
+5. An uncertain commit stops automatic retries.
+6. Failure auditing uses an independent session.
+
+I found one observability improvement worth making before committing.
+
+### **Uncertain commit logging**
+
+This branch:
+
+```
+if isinstance(error, CommitOutcomeUnknownError):    logger.critical(...)    raise
+```
+
+correctly skips failure auditing. However, it also skips the exception traceback and execution timing summary.
+
+Add both to this branch. An uncertain commit is especially important to diagnose.
+
+Keep the safety behaviour unchanged. Do not retry or write a failed audit record.
+
+Before changing anything, let's inspect the regression tests.
+
+Run:
+
+```
+git diff -- tests/test_database_retry.py tests/test_etl_pipeline.py
+```
+
+Share the output. I'll check whether the tests cover the uncertain-commit behaviour and whether we need a regression assertion for the additional logging.
+
+---
+
+The tests cover the three critical retry scenarios:
+
+1. Transient commit failure followed by successful retry using a fresh session.
+2. Retry exhaustion followed by failure auditing.
+3. Uncertain commit outcome stopping retries and skipping failure auditing.
+
+They also confirm extraction and validation run only once across persistence retries. Good coverage.
+
+I recommend one small logging improvement before the final test run.
+
+### **Step 6.6.1. Improve uncertain-commit diagnostics**
+
+Open:
+
+```
+src/pipeline/etl_pipeline.py
+```
+
+Find this block inside `run()`:
+
+```
+if isinstance(error, CommitOutcomeUnknownError):    logger.critical(        "ETL persistence outcome is unknown for source %s. "        "Skipping failure audit to avoid recording a potentially "        "successful transaction as failed.",        source_system,    )    raise
+```
+
+Replace it with:
+
+```
+if isinstance(error, CommitOutcomeUnknownError):    logger.critical(        "ETL persistence outcome is unknown for source %s. "        "Skipping failure audit to avoid recording a potentially "        "successful transaction as failed.",        source_system,        exc_info=True,    )    logger.info("\n%s", context.timer.summary())    raise
+```
+
+This preserves the safety behaviour while adding:
+
+- The original exception traceback.
+- Execution timing information.
+- No automatic retry.
+- No potentially misleading failure audit.
+
+Save the file.
+
+Then run the focused tests:
+
+```
+python -m pytest tests/test_etl_pipeline.py tests/test_database_retry.py -v
+```
+
+Share the results before we run the full suite.
+
+---
+
+All 40 focused tests passed.
+
+The retry integration tests confirm:
+
+- Transient failures trigger controlled retries.
+- Each retry uses a fresh database session.
+- Permanent errors do not trigger retries.
+- Retry exhaustion records a failed ETL run.
+- Uncertain commit outcomes stop retries and skip failure auditing.
+
+### **Step 6.6.2. Run the full test suite**
+
+Run:
+
+```
+python -m pytest -v
+```
+
+Then check whitespace and the working tree:
+
+```
+git diff --check
+git status --short
+```
+
+Share all three outputs. If the full suite passes, we'll prepare the retry integration commit, then commit the README separately.
+
+</details>
+
 </details>
 
 </details>
