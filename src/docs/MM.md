@@ -23236,6 +23236,115 @@ Share the output.
 
 If the full suite passes, we'll review and commit the standalone retry utility before integrating it into the pipeline.
 
+Next, we'll integrate retries around the complete persistence transaction. Each attempt will receive a fresh session and context, while reusing the already processed and validated DataFrame. This preserves transaction atomicity and avoids repeating extraction or validation.
+
+---
+
+Step 6.4 is committed and pushed.
+
+- Commit: `5c1de0b feat(database): add transient failure retry utility`
+- Branch: `feat/pipeline-reliability-observability`
+- Working tree: clean
+- Local branch and remote branch: synchronized
+
+The retry utility now has 20 focused tests. The full suite previously passed all 65 tests.
+
+Next, we need to integrate retries into the ETL persistence transaction without repeating extraction, profiling, transformation, or validation.
+
+### **Sprint 31, Step 6.5: Prepare the persistence integration**
+
+Before changing the pipeline, let's inspect how timing and run tracking work. These details determine how we preserve execution metrics across retry attempts.
+
+Run:
+
+```
+Get-Content src/monitoring/timer.py
+Get-Content src/monitoring/run_tracker.py
+```
+
+Share both outputs.
+
+I’ll use them to define the retry boundary and session lifecycle before we modify `etl_pipeline.py`. Each retry must use a fresh database session while preserving the original ETL execution context.
+
+---
+
+The two components confirm how we should handle retries.
+
+1. `StageTimer` stores one duration per stage name. A repeated measurement overwrites the previous duration.
+2. `ETLRunTracker` stores the original start time. Reusing the tracker preserves the true start time across attempts.
+3. A fresh `PipelineContext` per attempt should share the original timer and tracker. It should also carry the original extracted-record count.
+4. Each attempt should start with `loaded_records = 0`. Only a successful transaction should commit the final loaded count.
+
+One important detail: the retry must wrap the complete persistence transaction. This includes creating the ETL run, saving rejected records, loading valid records, updating the run, and committing. A failed attempt must roll back before another attempt starts.
+
+### **Step 6.5.1: Inspect the current pipeline**
+
+Before editing, let's review the complete pipeline and its context definition.
+
+Run:
+
+```
+Get-Content src/pipeline/etl_pipeline.py
+Get-Content src/pipeline/context.py
+```
+
+Also show the current pipeline tests:
+
+```
+Get-Content tests/test_etl_pipeline.py
+```
+
+Share the outputs. We’ll use the existing method structure and tests to make a focused change. I want to preserve the current failure-audit behaviour and avoid repeating the ETL processing stages during retries.
+
+---
+
+The pipeline structure is clear. We should separate persistence from orchestration before introducing retries.
+
+I recommend a two-stage refactor:
+
+- First, extract the existing database transaction into a dedicated `_persist()` method. Keep current behaviour unchanged.
+- Then, wrap `_persist()` with `execute_with_retry()` and give every attempt a fresh session.
+
+This keeps the retry logic small and makes transaction boundaries easier to test.
+
+### **Step 6.5.2: Extract the persistence transaction**
+
+Open:
+
+```
+src/pipeline/etl_pipeline.py
+```
+
+Add the following method inside `ETLPipeline`, immediately after `_save_pipeline_run()`:
+
+```
+    def _persist(        self,        validation,        source: Path,        source_system: str,        context: PipelineContext,    ) -> None:        """Persist one ETL execution in a single database transaction."""        # Create the ETL run before persisting rejected records.        run = self._save_pipeline_run(            context=context,            source=source,            source_system=source_system,            status="SUCCESS",        )        # Execute INSERT to obtain the generated ETL run ID.        context.session.flush()        # Associate rejected records with this execution.        self._save_rejected_records(            validation=validation,            source_system=source_system,            etl_run_id=run.id,            context=context,        )        context.timer.measure(            "Loading",            lambda: self._load(                validation.valid_data,                context,            ),        )        context.loaded_records = len(validation.valid_data)        context.tracker.complete(            run=run,            loaded=context.loaded_records,            duration=context.timer.total_time,        )        context.session.commit()
+```
+
+Next, inside `run()`, find the existing persistence block beginning with:
+
+```
+# Create the ETL run before persisting rejected records.
+```
+
+Replace the entire block, through `context.session.commit()`, with:
+
+```
+self._persist(    validation=validation,    source=source,    source_system=source_system,    context=context,)
+```
+
+Do not change the exception handler yet. We want to verify this refactoring independently before changing session management.
+
+### **Verify**
+
+Run:
+
+```
+python -m pytest tests/test_etl_pipeline.py -v
+```
+
+Share the output. We should preserve all eight existing pipeline tests before moving to retry integration.
+
 </details>
 
 </details>
