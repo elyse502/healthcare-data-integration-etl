@@ -21926,6 +21926,291 @@ git diff --check
 
 Share the results. After verification, we will commit Step 3.
 
+---
+
+<details>
+<summary>Next</summary>
+
+Push confirmed
+
+Your Sprint 31 Step 3 is complete.
+
+The branch is now synchronized with the remote repository:
+
+```
+feat/pipeline-reliability-observability
+```
+
+Your latest commit is:
+
+```
+66de9e5 feat(orchestrator): add multi-source execution summary
+```
+
+The working tree is clean. No pending commits remain.
+
+## **Next: Sprint 31, Step 4**
+
+I suggest we inspect the existing data quality profiling and validation components before adding new metrics.
+
+Please run these commands in PowerShell:
+
+```
+Get-Content src/profiling/profiler.py
+Get-Content src/validate/report.py
+Get-Content src/validate/result.py
+```
+
+Share the output. We will review the current implementation, identify gaps, and agree on one focused improvement before changing code.
+
+---
+
+Good. The existing code gives us a clear starting point. We should extend the current profiling system rather than introduce a separate metrics framework.
+
+## **1. What the current implementation provides**
+
+`DataProfiler` already captures five useful dataset characteristics:
+
+- Total rows and columns.
+- Column names.
+- Data types.
+- Missing values per column.
+- Duplicate rows.
+
+`ValidationReport` logs validation rule counts.
+
+`ValidationResult` stores:
+
+- Valid records.
+- Invalid records.
+- Validation counts.
+- Individual validation issues.
+
+## **2. The gap to address**
+
+The profiler currently returns metrics but does not produce a consolidated data quality summary.
+
+For better observability, I want us to examine how profiling and validation results flow through the ETL pipeline. We should establish where to report metrics without duplicating existing calculations.
+
+## **3. Inspect the integration points**
+
+Run these commands:
+
+```
+Get-Content src/pipeline/etl_pipeline.py
+```
+
+```
+Get-Content src/profiling/profiler.py
+```
+
+```
+Get-Content tests/test_etl_pipeline.py
+```
+
+Then locate all profiler and validation report references:
+
+```
+Get-ChildItem src,tests -Recurse -File |
+    Select-String -Pattern "DataProfiler|\.profile\(|ValidationReport|ValidationResult"
+```
+
+Share the outputs.
+
+Our next implementation should give each source a useful data quality summary, including missing values, duplicate rows, valid records, rejected records, and validation issue counts. We will first confirm which metrics the existing pipeline already calculates.
+
+---
+
+The pipeline review shows an important gap.
+
+Your profiler already calculates dataset-level metrics, but the pipeline discards the returned `DatasetProfile`. The `_profile()` method logs the object and returns nothing.
+
+Your validation stage provides more useful information:
+
+- `valid_data` contains accepted records.
+- `invalid_data` contains rejected records.
+- `report` contains validation rule counts.
+- `issues` contains individual validation issues.
+
+The pipeline also knows the extracted and loaded record counts through `PipelineContext`.
+
+This gives us enough existing information to build a meaningful per-source data quality report without introducing another profiling dependency.&#x20;
+
+Pasted text(8).txt
+
+Pasted text(8).txt
+
+
+
+## **Proposed Step 4: Per-source data quality reporting**
+
+I recommend one consolidated report for each ETL execution.
+
+| Metric                    | Source                      |
+| ------------------------- | --------------------------- |
+| Extracted records         | `context.extracted_records` |
+| Missing values per column | `DatasetProfile`            |
+| Duplicate rows            | `DatasetProfile`            |
+| Valid records             | `validation.valid_data`     |
+| Rejected records          | `validation.invalid_data`   |
+| Validation issue counts   | `validation.report`         |
+
+One design decision matters: profiling happens before transformation, while validation happens after transformation. We should preserve this distinction so the report describes the correct processing stage.
+
+## **Before implementation**
+
+I want to inspect three more components:
+
+```
+Get-Content src/pipeline/context.py
+Get-Content src/validate/validator.py
+Get-Content src/validate/issue.py
+```
+
+Also inspect the existing profiler tests:
+
+```
+Get-Content tests/test_profiler.py
+```
+
+Share the output.
+
+Then we will define the report structure, write regression tests first, implement the change, run the full suite, and commit the verified step.
+
+---
+
+Excellent. We now understand how validation works and where the metrics come from.
+
+## **1. Important findings**
+
+### **PipelineContext**
+
+The context currently tracks:
+
+- `extracted_records`
+- `loaded_records`
+- Execution timings
+- ETL run tracking
+- Database session
+
+It does not store profiling or validation results. We do not need to add fields to the context if we generate the report directly inside the pipeline.
+
+### **DataValidator**
+
+Your validator runs five rules:
+
+1. Patient ID
+2. Duplicate patient ID
+3. Gender
+4. Date of birth
+5. Phone number
+
+It combines their failure masks to separate valid and invalid records.
+
+One important distinction: a single record might fail multiple rules. Therefore, total validation issues and rejected records are different metrics.
+
+### **Profiler tests**
+
+`tests/test_profiler.py` does not exist. We will create it.
+
+## **2. Agreed implementation design**
+
+I recommend introducing a dedicated `DataQualityReport` class.
+
+Proposed location:
+
+```
+src/profiling/report.py
+```
+
+Its responsibility will be to log a consolidated report containing:
+
+| Metric            | Description                          |
+| ----------------- | ------------------------------------ |
+| Extracted rows    | Records received from the source     |
+| Columns           | Number of dataset columns            |
+| Missing values    | Missing values grouped by column     |
+| Duplicate rows    | Exact duplicate rows detected        |
+| Valid records     | Records passing all validation rules |
+| Rejected records  | Records failing at least one rule    |
+| Validation issues | Failures grouped by validation rule  |
+
+We will retain the existing `ValidationReport.log()` method. It already serves a separate purpose.
+
+## **3. First implementation step: Add profiler tests**
+
+Before modifying production code, let's establish test coverage for the profiler.
+
+Create this file:
+
+```
+tests/test_profiler.py
+```
+
+Add the following tests:
+
+```
+import pandas as pdfrom src.profiling.profiler import DataProfilerdef test_profile_returns_correct_dataset_dimensions():    dataframe = pd.DataFrame(        {            "patient_id": ["P001", "P002", "P003"],            "gender": ["M", "F", "M"],        }    )    profile = DataProfiler().profile(dataframe)    assert profile.rows == 3    assert profile.columns == 2def test_profile_returns_column_names_and_data_types():    dataframe = pd.DataFrame(        {            "patient_id": ["P001", "P002"],            "age": [25, 30],        }    )    profile = DataProfiler().profile(dataframe)    assert profile.column_names == ["patient_id", "age"]    assert profile.data_types == {        "patient_id": "object",        "age": "int64",    }
+```
+
+## **4. Run the focused tests**
+
+```
+python -m pytest tests/test_profiler.py -v
+```
+
+All five tests should pass against your existing profiler.
+
+Share the output before we proceed. We will then implement the consolidated report using the existing profiling and validation results.
+
+---
+
+Good catch. Four tests passed. One exposed a difference in your current Python and pandas environment.
+
+Your Python 3.14 environment infers string columns as `str`, rather than `object`.
+
+Our test assumed the older pandas behaviour. The profiler correctly reports the actual DataFrame dtype.
+
+We should fix the test, not the production code. The profiler's responsibility is to report the dtype pandas provides, not force a particular dtype representation.
+
+## **Step 1: Correct the test**
+
+Open:
+
+```
+tests/test_profiler.py
+```
+
+Replace this assertion:
+
+```
+assert profile.data_types == {    "patient_id": "object",    "age": "int64",}
+```
+
+With:
+
+```
+assert profile.data_types == {    column: str(dtype)    for column, dtype in dataframe.dtypes.items()}
+```
+
+This verifies the profiler's output against the actual DataFrame dtypes.
+
+## **Step 2: Run the focused tests again**
+
+```
+python -m pytest tests/test_profiler.py -v
+```
+
+Expected result:
+
+```
+5 passed
+```
+
+Share the output. We will then run the full test suite before committing this test-coverage step.
+
+</details>
+
 </details>
 
 </details>
