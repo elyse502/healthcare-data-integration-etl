@@ -21888,6 +21888,44 @@ python -m pytest tests/test_orchestrator.py::test_orchestrator_logs_execution_su
 
 Share the result. We will continue once the regression test passes.
 
+---
+
+The diff is clean, and the implementation is correct. I spotted one small presentation detail before committing.
+
+The summary currently lacks its closing separator. The example report included one, so let's keep the output consistent.
+
+## **Step 3.4.1: Complete the summary formatting**
+
+In `src/pipeline/orchestrator.py`, add this entry at the end of the `summary` list:
+
+```
+"=" * 60,
+```
+
+Your complete summary block should look like this:
+
+```
+summary = "\n".join(    [        "=" * 60,        "MULTI-SOURCE ETL EXECUTION SUMMARY",        "=" * 60,        f"{'Total sources':<20}: {len(results)}",        f"{'Successful sources':<20}: {successful_sources}",        f"{'Failed sources':<20}: {failed_sources}",        f"{'Total loaded records':<20}: {total_loaded_records}",        "=" * 60,    ])
+```
+
+Also add this assertion to `test_orchestrator_logs_execution_summary`:
+
+```
+assert summary.endswith("=" * 60)
+```
+
+This verifies the closing separator.
+
+Then rerun:
+
+```
+python -m pytest tests/test_orchestrator.py -v
+python -m pytest -v
+git diff --check
+```
+
+Share the results. After verification, we will commit Step 3.
+
 </details>
 
 </details>
