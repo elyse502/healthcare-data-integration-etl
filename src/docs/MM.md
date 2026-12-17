@@ -23015,6 +23015,229 @@ python -m pytest -v
 
 Share both outputs. We will verify the full suite before moving to the retry implementation.
 
+---
+
+<details>
+<summary>Next</summary>
+Step 6.3 complete
+
+Commit `5e1ef57` is confirmed. Your branch is clean and synchronized with the remote.
+
+### **Step 6.4: Inspect the database transaction lifecycle**
+
+Before implementing retries, we need to understand exactly where the pipeline creates, commits, rolls back, and closes database sessions.
+
+Please run:
+
+```
+Get-Content src/pipeline/etl_pipeline.py
+Get-Content src/pipeline/context.py
+Get-Content src/database/connection.py
+```
+
+Share all three outputs.
+
+Our design goals:
+
+1. Retry transient database failures only.
+2. Create a fresh SQLAlchemy session for each attempt.
+3. Keep rejected records, patient upserts, and ETL run records within one atomic transaction.
+4. Preserve independent failure auditing.
+5. Avoid repeating extraction, transformation, and validation.
+
+We will design the retry boundary before changing implementation code.
+
+---
+
+I've reviewed all three files. The current transaction structure gives us a clear place to introduce retries without repeating the ETL processing stages.
+
+### **Step 6.4.1: Transaction lifecycle assessment**
+
+Your current pipeline follows this sequence:
+
+**1. Data processing**
+
+Extraction → Profiling → Transformation → Validation
+
+**2. Database transaction**
+
+Create ETL run → Flush → Save rejected records → Load valid records → Update run → Commit
+
+**3. Failure handling**
+
+Rollback → Open independent session → Record failed ETL run → Re-raise error
+
+The important observation: all database writes already belong to one transaction. We should preserve this.
+
+### **Proposed retry architecture**
+
+I recommend the following changes:
+
+1. Run extraction, profiling, transformation, and validation once.
+2. Move the complete database persistence operation into a dedicated method.
+3. Execute this method through a retry mechanism.
+4. Create a new SQLAlchemy session for every attempt.
+5. Roll back and close a failed session before retrying.
+6. Retry only recognized transient database errors.
+7. Preserve the independent failure-audit session after retries are exhausted.
+
+We'll use exponential backoff with your configured limits:
+
+| Attempt         | Delay     |
+| --------------- | --------- |
+| Initial attempt | 0 seconds |
+| Retry 1         | 1 second  |
+| Retry 2         | 2 seconds |
+| Retry 3         | 4 seconds |
+
+The maximum delay setting will cap the calculated delay.
+
+We should also distinguish transient connection failures and deadlocks from permanent errors such as invalid credentials, constraint violations, and malformed SQL.
+
+### **Step 6.4.2: Inspect existing pipeline tests**
+
+Before changing the pipeline, I want to understand its existing test fixtures and mocked sessions. This refactor affects several tests.
+
+Run:
+
+```
+Get-Content tests/test_etl_pipeline.py
+Get-Content requirements.txt
+```
+
+Share both outputs.
+
+We'll then define the retry utility's interface and its tests before integrating it into `ETLPipeline`.
+
+---
+
+The existing tests confirm an important design constraint: your pipeline currently uses one session for its entire database transaction, while failure auditing uses a separate session.
+
+We should preserve both behaviours.
+
+### **Step 6.4.3: Define the retry utility**
+
+I recommend separating retry logic from pipeline orchestration.
+
+Create:
+
+```
+src/database/retry.py
+```
+
+The utility will accept a database operation as a callable. The pipeline will supply an operation which creates and manages a fresh session.
+
+This separation gives us three benefits:
+
+- Retry logic remains independent of ETL business logic.
+- We can test retry behaviour without connecting to PostgreSQL.
+- Every attempt gets a fresh session and transaction.
+
+### **Retry policy**
+
+We'll classify these PostgreSQL failures as transient:
+
+| Failure                                     | Retry? |
+| ------------------------------------------- | ------ |
+| Invalidated database connection             | Yes    |
+| Connection-related SQLSTATE class `08`      | Yes    |
+| Serialization failure `40001`               | Yes    |
+| Deadlock `40P01`                            | Yes    |
+| Database shutdown `57P01`, `57P02`, `57P03` | Yes    |
+| Integrity violation                         | No     |
+| Invalid SQL or programming error            | No     |
+| Authentication failure                      | No     |
+
+We'll use SQLAlchemy's `DBAPIError` as the exception boundary. We won't retry every database exception.
+
+### **Step 6.4.4: Implement the retry utility**
+
+Create `src/database/retry.py` with:
+
+```
+import timefrom collections.abc import Callablefrom typing import TypeVarfrom sqlalchemy.exc import DBAPIErrorfrom src.config.settings import settingsfrom src.logging.logger import loggerT = TypeVar("T")TRANSIENT_SQLSTATE_CODES = {    "40001",  # Serialization failure    "40P01",  # Deadlock detected    "55P03",  # Lock not available    "57P01",  # Admin shutdown    "57P02",  # Crash shutdown    "57P03",  # Cannot connect now}def is_transient_database_error(error: DBAPIError) -> bool:    """Determine whether a database error is safe to retry."""    if error.connection_invalidated:        return True    original_error = error.orig    sqlstate = getattr(original_error, "pgcode", None)    if sqlstate is None:        sqlstate = getattr(original_error, "sqlstate", None)    if sqlstate is None:
+```
+
+### **Important design detail**
+
+`execute_with_retry()` does not create or reuse database sessions. The operation supplied by the caller must create a fresh session for every invocation.
+
+This prevents retries from reusing an invalidated or failed transaction.
+
+### **Stop here**
+
+Do not integrate this utility into `ETLPipeline` yet.
+
+Once you've created the file, run:
+
+```
+Get-Content src/database/retry.py
+python -m py_compile src/database/retry.py
+```
+
+Share the output. Next, we'll write focused tests for transient error classification, permanent errors, retry limits, and exponential backoff.
+
+---
+
+The retry utility compiles successfully. The implementation also follows the intended separation between retry orchestration and session management.
+
+One important detail before testing: `connection_invalidated=True` triggers a retry regardless of SQLSTATE. This is appropriate for invalidated connections, while other errors require an explicitly recognized PostgreSQL SQLSTATE.
+
+### **Step 6.4.5: Add retry utility tests**
+
+Create:
+
+```
+tests/test_database_retry.py
+```
+
+Add these tests:
+
+```
+from unittest.mock import MagicMock, callimport pytestfrom sqlalchemy.exc import DBAPIErrorfrom src.database.retry import (    execute_with_retry,    is_transient_database_error,)def make_database_error(    sqlstate=None,    connection_invalidated=False,):    original_error = Exception("Database operation failed")    if sqlstate:        original_error.pgcode = sqlstate    return DBAPIError(        statement="SELECT 1",        params={},        orig=original_error,        connection_invalidated=connection_invalidated,    )@pytest.mark.parametrize(    "sqlstate",    [        "08006",        "40001",        "40P01",        "55P03",
+```
+
+Run the focused tests:
+
+```
+python -m pytest tests/test_database_retry.py -v
+```
+
+Share the results. We will correct any failures before integrating the retry utility into the pipeline.
+
+---
+
+All 20 retry tests pass.
+
+The tests cover:
+
+- Transient PostgreSQL error classification.
+- Permanent error classification.
+- Invalidated connections.
+- Successful retry after a transient failure.
+- Exponential backoff.
+- Maximum delay enforcement.
+- Retry exhaustion.
+- Invalid retry configuration.
+
+The retry utility has passed its focused tests. Next, we need to check for regressions across the existing ETL project.
+
+### **Step 6.4.6: Run the full test suite**
+
+Run:
+
+```
+python -m pytest -v
+git diff --check
+git status --short
+```
+
+Share the output.
+
+If the full suite passes, we'll review and commit the standalone retry utility before integrating it into the pipeline.
+
+</details>
+
 </details>
 
 </details>
