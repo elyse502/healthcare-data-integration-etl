@@ -21218,3 +21218,130 @@ Share the outputs. I will use them to prepare accurate README changes, including
 </details>
 
 <br/><hr/><br/>
+
+<details>
+<summary><b>Sprint 31</b></summary>
+Great. We'll continue with the same engineering workflow:
+
+1. Define the sprint objectives and acceptance criteria.
+2. Inspect the existing implementation before changing anything.
+3. Break the work into small, verifiable steps.
+4. Implement one step at a time.
+5. Run relevant tests and verify actual behaviour.
+6. Review the changes before committing.
+7. Use detailed Conventional Commits.
+8. Update `src/docs/MM.md` as we progress and keep the README aligned with implemented features.
+
+## **Sprint 31: Pipeline Reliability and Observability**
+
+Sprint 30 established reliable database lifecycle management. The next step is to improve how the pipeline handles failures, records execution details, and communicates operational results.
+
+### **Proposed objectives**
+
+| Area                 | Objective                                                   |
+| -------------------- | ----------------------------------------------------------- |
+| Structured logging   | Make logs consistent and useful for troubleshooting.        |
+| Error handling       | Improve exception handling across pipeline stages.          |
+| Retry mechanisms     | Handle transient database failures safely.                  |
+| Execution reporting  | Provide clearer per-source and overall execution summaries. |
+| Data quality metrics | Capture useful validation and rejection statistics.         |
+| Integration testing  | Test important interactions with PostgreSQL.                |
+
+### **Acceptance criteria**
+
+By the end of Sprint 31:
+
+- Pipeline failures provide useful diagnostic information.
+- Transient database failures receive controlled retry attempts.
+- Successful and failed source executions produce clear summaries.
+- Data quality metrics are available for each execution.
+- Integration tests verify critical database interactions.
+- Existing functionality continues to pass all tests.
+- Documentation reflects the actual implementation.
+
+We will avoid introducing unnecessary complexity. Every feature must solve a specific reliability or observability problem.
+
+## **Step 1: Inspect the current implementation**
+
+Before choosing the first implementation task, I want to understand what your existing logging, monitoring, and pipeline components already support.
+
+Run this command from your project root:
+
+```
+$files = @(
+    "src/logging/logger.py",
+    "src/monitoring/run_tracker.py",
+    "src/monitoring/timer.py",
+    "src/pipeline/context.py",
+    "src/pipeline/etl_pipeline.py",
+    "src/pipeline/orchestrator.py",
+    "src/load/run_repository.py",
+    "tests/test_run_tracker.py",
+    "tests/test_etl_pipeline.py",
+    "tests/test_orchestrator.py"
+)
+
+foreach ($file in $files) {
+    Write-Output "`n========== $file =========="
+    Get-Content $file
+}
+```
+
+Share the output.
+
+We will review the existing implementation, identify gaps, and agree on the first concrete task before modifying any code.
+
+---
+
+Yes. We should create a new feature branch for Sprint 31. Keeping each sprint's work isolated makes reviews, testing, and rollbacks easier.
+
+Your Sprint 30 branch is already pushed and synchronized. We should preserve it.
+
+### **1. Create the Sprint 31 branch**
+
+Your current branch is:
+
+`feat/database-lifecycle-management`
+
+Create the next branch from your current, synchronized branch:
+
+```
+git switch -c feat/pipeline-reliability-observability
+```
+
+Verify:
+
+```
+git branch --show-current
+git status -sb
+```
+
+Expected branch:
+
+```
+feat/pipeline-reliability-observability
+```
+
+### **2. Initial code review**
+
+I reviewed the supplied implementation. A few areas deserve attention:
+
+1. StageTimer does not record execution time when a stage raises an exception.
+2. The orchestrator records individual source outcomes but does not produce a detailed aggregate summary.
+3. Execution tracking already records successful and failed runs using separate database transactions.
+4. The pipeline already continues processing other sources after one source fails.
+5. Retry handling for transient database failures needs investigation.
+
+These are useful foundations. We should improve existing components before introducing new abstractions.
+
+### **3. First implementation task**
+
+I suggest starting with execution timing and failure observability.
+
+We will improve `StageTimer` so failed stages also record their execution duration. We will add focused tests before changing the pipeline.
+
+First, create the branch and share the verification output. Then we'll begin implementation step by step.
+
+<details>
+
+<br/><hr/><br/>
