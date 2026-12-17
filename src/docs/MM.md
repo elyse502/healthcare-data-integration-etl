@@ -24485,6 +24485,293 @@ git status --short
 
 Share the outputs. We'll create the first actual PostgreSQL integration test after verifying the fixture.
 
+---
+
+Good. The fixture file compiles, and `git diff --check` reports no whitespace errors.
+
+The `0 items` result is expected because we haven't created a test yet. However, the fixture has not executed. Pytest only activates fixtures when a test requests them.
+
+### **Step 1.3. Verify the PostgreSQL fixture**
+
+Let's add a small test to exercise the connection and both safety checks.
+
+Create `tests/integration/test_postgres_connection.py`:
+
+```
+from sqlalchemy import textdef test_integration_database_connection(integration_session):    database_name = integration_session.scalar(        text("SELECT current_database()")    )    revision = integration_session.scalar(        text("SELECT version_num FROM alembic_version")    )    assert database_name == "healthcare_dw_migration_test"    assert revision == "cb83a997ea91"
+```
+
+Run:
+
+```
+python -m pytest tests/integration/test_postgres_connection.py -v
+```
+
+Then:
+
+```
+git diff --check
+git status --short
+```
+
+This test verifies a real PostgreSQL connection and the expected migration revision. It also exercises the fixture's rollback and cleanup.
+
+Share the output. Once this passes, we'll test actual ETL persistence through PostgreSQL.
+
+---
+
+PostgreSQL fixture verified
+
+The first integration test passed against your real PostgreSQL test database.
+
+The test confirmed:
+
+- The connection targets `healthcare_dw_migration_test`.
+- Alembic revision `cb83a997ea91` is present.
+- The fixture successfully manages the database session and transaction cleanup.
+
+No existing database records were intentionally changed.
+
+### **Step 1.4. Prepare the persistence integration test**
+
+Next, we'll test the actual `_persist()` method. This exercises the SQLAlchemy models, repositories, patient loader, rejected-record relationship, and transaction commit against PostgreSQL.
+
+Before writing the test, I want to confirm the validation result structure and JSON conversion.
+
+Run:
+
+```
+Get-Content src/validate/validator.py
+Get-Content src/validate/report.py
+Get-Content src/utils/json.py
+Get-Content src/load/repository.py
+```
+
+Share the outputs. I'll use the actual data structures to build a realistic test without mocking the database or changing your application code.
+
+---
+
+The persistence layer has the pieces needed for a real PostgreSQL integration test.
+
+The test will exercise:
+
+- PostgreSQL patient upserts through `PatientRepository`.
+- ETL run creation and transaction commit.
+- Rejected-record storage with JSON-safe payloads.
+- The relationship between `ETLRun` and `RejectedRecord`.
+
+Your `row_to_json()` helper also handles pandas timestamps and missing values, so we can test a realistic rejected patient record.
+
+Before writing the test, I need the exact validation and pipeline interfaces. Please run:
+
+```
+Get-Content src/validate/result.py
+Get-Content src/pipeline/context.py
+Get-Content src/pipeline/etl_pipeline.py
+```
+
+I’ll use those definitions to build the integration test without changing application code or weakening the database isolation fixture.
+
+---
+
+The pipeline exposes a clean integration-test boundary: `ETLPipeline._persist()` accepts an existing SQLAlchemy session through `PipelineContext`.
+
+We’ll call this method directly. The test will use a real PostgreSQL transaction and the existing repositories. The fixture will roll back the outer transaction after each test, keeping the test database free of test records.
+
+No application-code changes are needed for this test.
+
+I need three more definitions to construct valid test records and assertions. Please run:
+
+```
+Get-Content src/validate/issue.py
+Get-Content src/database/models.py
+Get-Content src/load/loader.py
+```
+
+Then I’ll provide the complete `tests/integration/test_persistence.py` file and the exact command to run it against `healthcare_dw_migration_test`.
+
+---
+
+The model and loader definitions confirm the test structure. We’ll test one valid patient and one rejected patient in the same ETL execution.
+
+### **Step 1.5. Create the persistence integration test**
+
+Create:
+
+`tests/integration/test_persistence.py`
+
+Paste the following code:
+
+```
+from pathlib import Pathimport pandas as pdfrom sqlalchemy import selectfrom src.database.models import ETLRun, Patient, RejectedRecordfrom src.pipeline.context import PipelineContextfrom src.pipeline.etl_pipeline import ETLPipelinefrom src.validate.issue import ValidationIssuefrom src.validate.result import ValidationResultdef test_persist_saves_patients_rejections_and_etl_run(    integration_session,):    patient_id = "INTEGRATION-TEST-001"    source_system = "integration_hospital"    valid_data = pd.DataFrame(        [            {                "patient_id": patient_id,                "full_name": "Integration Test Patient",                "gender": "Male",                "date_of_birth": pd.Timestamp("1995-04-12"),                "phone_number": "+250788123456",                "district": "Gasabo",            }        ]    )    invalid_data = pd.DataFrame(        [            {                "patient_id": "INVALID-TEST-001",                "full_name": "Rejected Test Patient",                "gender": "Unknown",                "date_of_birth": pd.Timestamp("1990-06-15"),                "phone_number": "+250788654321",                "district": "Kicukiro",            }        ],        index=[1],    )    validation = ValidationResult(        valid_data=valid_data,        invalid_data=invalid_data,        report={"invalid_gender": 1},        issues=[            ValidationIssue(                row_index=1,                rule="gender",                message="Invalid gender value",            )        ],    )    context = PipelineContext(        session=integration_session,
+```
+
+### **Step 1.6. Run the integration tests**
+
+Keep your `DATABASE_NAME` override set to `healthcare_dw_migration_test`.
+
+Run:
+
+```
+python -m pytest tests/integration -v
+```
+
+Share the complete output.
+
+We’ll verify the database writes and relationship assertions before adding rollback or failure-path coverage. Do not commit yet.
+
+---
+
+The fixture provides the isolation we need. We’ll trigger a PostgreSQL constraint violation during commit, after the patient insert and ETL run creation.
+
+The rejected-record reason exceeds the database column limit of 255 characters. PostgreSQL should reject the transaction. We’ll then roll back and verify all three tables contain no records from the failed attempt.
+
+### **Step 1.12. Add the rollback integration test**
+
+Open `tests/integration/test_persistence.py`.
+
+1\. Add these imports:
+
+```
+import pytestfrom sqlalchemy.exc import DataError
+```
+
+2\. Add this test below the existing successful persistence test:
+
+```
+def test_persist_rolls_back_all_records_after_database_error(    integration_session,):    source_system = "integration_failure_hospital"    patient_id = "INTEGRATION-FAILURE-001"    valid_data = pd.DataFrame(        [            {                "patient_id": patient_id,                "full_name": "Rollback Test Patient",                "gender": "Female",                "date_of_birth": pd.Timestamp("1998-08-20"),                "phone_number": "+250788111222",                "district": "Gasabo",            }        ]    )    invalid_data = pd.DataFrame(        [            {                "patient_id": "INVALID-FAILURE-001",                "full_name": "Rejected Patient",                "gender": "Unknown",                "date_of_birth": pd.Timestamp("1990-06-15"),                "phone_number": "+250788333444",                "district": "Kicukiro",            }        ],        index=[1],    )    validation = ValidationResult(        valid_data=valid_data,
+```
+
+### **Step 1.13. Run the integration tests**
+
+```
+python -m pytest tests/integration -v
+```
+
+Expected result:
+
+- Successful persistence test passes.
+- Database connection test passes.
+- Rollback test passes.
+- Total: 3 passed.
+
+Share the output before we proceed.
+
+---
+
+All three PostgreSQL integration tests passed.
+
+The rollback test confirms an important transaction guarantee: when PostgreSQL rejects the rejected-record insert, the patient insert and ETL run are rolled back too. No partial records remain.
+
+One test-suite issue needs attention before we finish. Integration tests require a migrated PostgreSQL database. The normal unit-test command should still work on a machine without PostgreSQL access.
+
+### **Step 1.14. Make PostgreSQL integration tests opt-in**
+
+We’ll use an environment variable to enable integration tests. Without the variable, pytest will skip them and run the unit tests normally.
+
+1\. Create `pytest.ini` in the repository root:
+
+```
+[pytest]
+markers =
+    integration: tests requiring a migrated PostgreSQL test database
+```
+
+2\. Update `tests/integration/conftest.py`.
+
+Add this import:
+
+```
+import os
+```
+
+At the beginning of `integration_session()`, before the database-name check, add:
+
+```
+if os.getenv("RUN_POSTGRES_INTEGRATION") != "1":    pytest.skip(        "Set RUN_POSTGRES_INTEGRATION=1 to run PostgreSQL integration tests."    )
+```
+
+3\. Add this line near the imports in both files:
+
+`tests/integration/test_persistence.py`
+
+`tests/integration/test_postgres_connection.py`
+
+```
+pytestmark = pytest.mark.integration
+```
+
+For `test_postgres_connection.py`, also import pytest:
+
+```
+import pytest
+```
+
+### **Step 1.15. Verify both test modes**
+
+First, run the normal suite with integration tests disabled:
+
+```
+Remove-Item Env:RUN_POSTGRES_INTEGRATION -ErrorAction SilentlyContinue
+python -m pytest -v
+```
+
+Then enable PostgreSQL integration tests:
+
+```
+$env:RUN_POSTGRES_INTEGRATION = "1"
+python -m pytest tests/integration -v
+```
+
+After testing, remove the integration flag:
+
+```
+Remove-Item Env:RUN_POSTGRES_INTEGRATION
+```
+
+Share both test outputs. We’ll review the final diff and prepare the Conventional Commit after verification.
+
+---
+
+Both test modes passed.
+
+
+
+Verified
+
+&#x20;Normal suite: 77 passed, 3 skipped.
+
+
+
+
+
+Verified
+
+&#x20;PostgreSQL suite: 3 passed.
+
+
+
+The integration tests now run independently from the normal unit-test suite. PostgreSQL access requires the explicit `RUN_POSTGRES_INTEGRATION=1` flag.
+
+### **Step 1.16. Final review**
+
+Before committing, run:
+
+```
+git diff --check
+git status --short
+
+Get-Content pytest.ini
+Get-Content tests/integration/conftest.py
+Get-Content tests/integration/test_postgres_connection.py
+
+Select-String -Path README.md -Pattern "pytest|Testing|integration" -Context 2,4
+```
+
+Share the output.
+
+I’ll check the test configuration, database safety guards, documentation, and pending files. Then we’ll prepare the Conventional Commit for the integration-test work.
+
 </details>
 
 </details>
